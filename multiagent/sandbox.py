@@ -1,0 +1,110 @@
+"""Docker execution boundary. Only trusted orchestration may call this module."""
+import subprocess
+from uuid import uuid4
+from .chat import ROLES, TaskResult, Turn
+
+
+class ExecutionSession:
+    """One private volume per role; volumes live until close(). No host mounts."""
+    def __init__(self, image='python:3.12-slim', timeout=15):
+        if timeout <= 0:
+            raise ValueError('timeout must be positive')
+        self.image, self.timeout = image, timeout
+        self.roles = tuple(r.id for r in ROLES)
+        self.prefix = 'arin-b-' + uuid4().hex
+        self.volumes = {}
+        self.closed = False
+
+    def _docker(self, args, **kwargs):
+        return subprocess.run(['docker'] + args, capture_output=True, text=True,
+                              timeout=kwargs.pop('timeout', 30), **kwargs)
+
+    def __enter__(self):
+        try:
+            for role in self.roles:
+                volume = self.prefix + '-' + role
+                result = self._docker(['volume', 'create', volume])
+                if result.returncode:
+                    raise RuntimeError('Cannot create Docker volume: ' + result.stderr)
+                self.volumes[role] = volume
+                result = self._docker(['run', '--rm', '--network=none', '--cap-drop=ALL',
+                    '--cap-add=CHOWN', '--security-opt=no-new-privileges',
+                    '--mount', 'type=volume,src=' + volume + ',dst=/workspace,volume-nocopy',
+                    self.image, 'chown', '65534:65534', '/workspace'], timeout=120)
+                if result.returncode:
+                    raise RuntimeError('Cannot initialize workspace: ' + result.stderr)
+            return self
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        errors = []
+        for role, volume in list(self.volumes.items()):
+            result = self._docker(['volume', 'rm', volume])
+            if result.returncode:
+                errors.append(result.stderr)
+            else:
+                del self.volumes[role]
+        self.closed = True
+        if errors:
+            raise RuntimeError('Sandbox cleanup failed: ' + '; '.join(errors))
+
+    def __exit__(self, *args):
+        self.close()
+
+    def send(self, text, target=None):
+        """Execute explicit Python source, not natural-language/model responses."""
+        if not text.strip() or (target is not None and target not in self.roles):
+            raise ValueError('Nonempty Python source and known role required')
+        if self.closed or len(self.volumes) != len(self.roles):
+            raise RuntimeError('Use ExecutionSession as a context manager')
+        recipients = (target,) if target else self.roles
+        channel = 'private:' + target if target else 'group'
+        root = str(uuid4())
+        results = []
+        for role in recipients:
+            task = str(uuid4())
+            name = self.prefix + '-' + task
+            args = ['run', '--rm', '-i', '--name', name, '--network=none',
+                    '--read-only', '--user=65534:65534', '--cap-drop=ALL',
+                    '--security-opt=no-new-privileges', '--pids-limit=64',
+                    '--memory=128m', '--memory-swap=128m', '--cpus=1',
+                    '--ulimit', 'fsize=1048576:1048576',
+                    '--tmpfs', '/tmp:rw,noexec,nosuid,size=16m',
+                    '--mount', 'type=volume,src=' + self.volumes[role] + ',dst=/workspace,volume-nocopy',
+                    '--workdir=/workspace', '--env', 'ROLE_ID=' + role,
+                    self.image, 'python', '-B', '-']
+            try:
+                result = self._docker(args, input=text, timeout=self.timeout)
+                status = 'succeeded' if result.returncode == 0 else 'failed'
+                content = 'exit_code=%s\nstdout:\n%s\nstderr:\n%s' % (
+                    result.returncode, result.stdout, result.stderr)
+            except subprocess.TimeoutExpired:
+                status, content = 'failed', 'Execution timed out after %s seconds' % self.timeout
+            finally:
+                cleanup = self._docker(['rm', '-f', name])
+                if cleanup.returncode and 'No such container' not in cleanup.stderr:
+                    raise RuntimeError('Container cleanup failed: ' + cleanup.stderr)
+            results.append(TaskResult(task, root, role, recipients, channel, status, content))
+        return Turn(root, recipients, channel,
+                    'succeeded' if all(r.status == 'succeeded' for r in results) else 'failed', tuple(results))
+
+
+def main():
+    import argparse
+    from pathlib import Path
+    from .__main__ import display
+    parser = argparse.ArgumentParser(description='Execute an explicit Python script in role sandboxes (no LLM)')
+    parser.add_argument('--script', required=True, help='Trusted local Python source file')
+    parser.add_argument('--to', choices=[r.id for r in ROLES])
+    args = parser.parse_args()
+    source = Path(args.script).read_text(encoding='utf-8')
+    with ExecutionSession() as session:
+        turn = session.send(source, args.to)
+        display(turn)
+        return 0 if turn.status == 'succeeded' else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

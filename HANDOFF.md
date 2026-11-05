@@ -1,20 +1,23 @@
-# A → B：第一轮①交接
+# B → C：第一轮②交接
 
-1. **功能提交号：** `5fb987d`，已在 `main` 提交并推送到 `origin/main`（2026-11-04，香港时间）。本文件通过后续文档提交补充，功能复验以该提交为准。
-2. **复验命令：** 项目根目录执行 `python3 scripts/verify_live.py`（需本机 HKGAI 配置，调用三次）。离线回归：`python3 -m unittest discover -s tests -v`。
-3. **预期结果：** 私聊与群聊均 succeeded，两个群聊角色均回复，最后输出 PASS；离线 9 项测试通过。详细证据见 `PHASE1_A_ACCEPTANCE.md`。
+日期：2026-11-05（香港时间）。
 
-## 下一步：② B 角色执行隔离
+1. **功能提交号：待提交后补录。** 当前为本地未提交实现；基线为 9c75b44，A 功能提交为 5fb987d。没有执行推送或合并，暂不能称为已合入交接。
+2. **复验命令：** 项目根目录运行 `python -B scripts/verify_sandbox.py`。需要 Docker 引擎和 python:3.12-slim 镜像，不需要 HKGAI。离线回归：`python -B -m unittest discover -s tests -v`。
+3. **预期结果：** 真实隔离脚本最后输出 PASS，退出码 0；12 项离线测试通过。脚本中故意失败的任务显示 failed 是预期行为。
 
-- 复用稳定角色编号 `analyst`、`reviewer`，分别建立私有执行容器及文件系统。
-- 入口为 `ChatSession.send(text, target=None)`；`target=None` 为群聊，指定角色编号为私聊。
-- 返回 `Turn`：根 `task_id`、`recipients`、`channel`、总体 `status`、`results`。
-- 每个 `TaskResult`：`task_id`、`parent_task_id`、`role_id`、`recipients`、`channel`、`status`、`content`。角色响应任务是当前最小父子关系，不代表已实现模型自主拆解。
-- 当前状态为 `succeeded/failed`，其中任一接收角色失败则整轮 failed，成功角色结果仍保留。后续等待人工输入、拒绝、超时状态按计划继续扩展。
-- C 的③可消费同一返回结构，增加持久记录和计时；本轮尚无持久存储或事件订阅接口。
+## 下一步：③ C 记录真实运行
 
-## 待解决
+- 使用 `multiagent.sandbox.ExecutionSession` 上下文管理器；`send(source, target=None)` 群发显式 Python 源码，指定角色则私有执行。
+- 沿用 analyst/reviewer 与 Turn/TaskResult。一次 send 分配根任务，每个角色分配子任务，结果提供 exit_code/stdout/stderr 文本。任何子任务失败则根任务 failed。
+- 超时目前映射为 failed，content 指明 timed out；后续状态扩展需统一协议。
+- 文件在同一个 ExecutionSession 内按角色保留，退出即删除。C 的长期记录应由可信宿主记录层保存，不能误放进临时卷。
+- C 应记录入口调用到返回的时间及终止异常，不能只记录成功结果。无事件订阅接口；后续若需逐角色精准计时，可增加明确回调。
+- 原 ChatSession.send 仍只做文本对话；不得把自然语言直接当 Python 执行。第一轮联合入口整合尚待完成，不等于已实现自主委派。
 
-- ①已提交主分支并成功推送，远端写入权限已通过实际推送验证；B 拉取最新 `main` 后先运行上述复验命令。
-- B、C 的环境检查和第一轮联合验收仍须各自完成。
-- 课程平台后续通知、测试集日期和展示时间仍以教师正式安排为准。
+## 待解决与范围
+
+- 负责人检查本地变更，提交后补录提交号，再按团队流程推送和交接。
+- HKGAI 真实对话复验暂缓；不影响本轮真实沙箱隔离验收。
+- C 的持久记录与三人联合验收未完成。
+- 机制、资源限制及安全边界见 README；实际证据见 PHASE1_B_ACCEPTANCE.md。

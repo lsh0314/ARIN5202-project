@@ -64,3 +64,32 @@ python3 scripts/verify_live.py
 该脚本先与分析员私聊，再向两个角色群发，检查真实发送给适配器的消息中没有私聊标记。失败时返回非零退出码。模型回答文字可变化；以成功状态、接收范围和隔离断言为准。离线测试另验证审阅员私聊、跨轮上下文、部分失败、参数和异常处理。
 
 当前验收证据见 `PHASE1_A_ACCEPTANCE.md`；交接入口见 `HANDOFF.md`；课程范围对照见 `PHASE1_A_SCOPE.md`。
+
+## B 第一轮：执行隔离
+
+需要已启动的 Docker Engine（Mac 可用 Docker Desktop）以及 `python:3.12-slim`
+镜像；首次运行可联网拉取。宿主 Python 不需要第三方依赖，不需要 HKGAI 配置。
+
+```sh
+python -B scripts/verify_sandbox.py
+python -B -m unittest discover -s tests -v
+python -B -m multiagent.sandbox --script /absolute/path/to/example.py
+# 只发给一个角色：追加 --to analyst 或 --to reviewer
+```
+
+这是显式 Python 脚本入口，原有 `python -m multiagent` 仍为文本聊天，不自动执行模型输出。
+编排侧使用 `with ExecutionSession() as session: session.send(source, target=None)`；
+返回与聊天相同的 Turn/TaskResult，包含父子任务编号、接收范围、角色、状态及实际输出。
+C 可包裹该入口记录开始、结束时间及失败；当前尚无持久记录或事件订阅。
+
+每个会话为两个角色分别创建私有 Docker volume；每次调用创建独立执行容器，
+同角色在会话内保留文件。退出会话删除私有卷，不提供跨会话持久文件或记忆。
+执行容器非 root、无网络、只读根文件系统、丢弃 capabilities，
+限制 CPU、内存、进程数及单个文件大小。只挂载自己的卷，不挂载宿主项目、其他角色卷或 Docker socket。
+初始化卷使用固定 chown 命令，不执行用户代码。超时后强制移除该执行容器。
+
+范围限制：Docker 引擎和宿主编排器是可信边界；不宣称抵御容器运行时漏洞。
+尚无私有卷总容量配额和宿主输出流总量上限，不应开放给任意不可信公众输入。
+镜像目前使用可变标签；正式复跑应记录或固定镜像摘要。
+异常退出或主机断电可能留下 `arin-b-` 资源，应人工核对归属后清理，不批量清理其他项目。
+自然语言委派、工具授权、完整文件工具及长期记忆按后续轮次实现。
