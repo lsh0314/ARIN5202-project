@@ -1,6 +1,6 @@
 # ARIN5202 多智能体协作平台
 
-当前完成 A 第一轮①：HKGAI 文本对话入口、两个角色的私聊／群聊。课程要求允许 CLI，不需要为本阶段开发网页前端。实现仅使用 Python 标准库，已在 Python 3.9.6 验证。
+当前已有第一轮 A 的文本对话、B 的角色沙箱和 C 的持久运行记录。课程要求允许 CLI，不需要为本阶段开发网页前端。实现仅使用 Python 标准库，已在 Python 3.9.6 验证。
 
 ## 启动
 
@@ -80,7 +80,21 @@ python -B -m multiagent.sandbox --script /absolute/path/to/example.py
 这是显式 Python 脚本入口，原有 `python -m multiagent` 仍为文本聊天，不自动执行模型输出。
 编排侧使用 `with ExecutionSession() as session: session.send(source, target=None)`；
 返回与聊天相同的 Turn/TaskResult，包含父子任务编号、接收范围、角色、状态及实际输出。
-C 可包裹该入口记录开始、结束时间及失败；当前尚无持久记录或事件订阅。
+运行记录通过 `ExecutionSession(run_log=SQLiteRunLog())` 接入；`python -m multiagent.sandbox`
+入口默认启用。每个根任务和角色子任务均在宿主 SQLite 记录编号、父编号、负责人、
+UTC 起止时间、成功／失败状态及异常摘要。默认数据库为用户目录下的
+`.arin5202/runs.sqlite3`，可用 `ARIN5202_RUN_DB` 指定其他路径。运行脚本源码及
+stdout/stderr 不写入记录。
+
+入口输出任务编号后，可查询根任务及其子任务：
+
+```sh
+python -m multiagent.runlog <TASK_ID>
+```
+
+传入子任务编号时查询该子任务；报告按实际起止时间计算秒数。记录只覆盖显式沙箱执行入口；
+`python -m multiagent` 文本聊天仍不会执行代码，也不属于此运行日志入口。
+C 的离线验收记录见 `PHASE1_C_ACCEPTANCE.md`。
 
 每个会话为两个角色分别创建私有 Docker volume；每次调用创建独立执行容器，
 同角色在会话内保留文件。退出会话删除私有卷，不提供跨会话持久文件或记忆。

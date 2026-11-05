@@ -1,15 +1,19 @@
 """Docker execution boundary. Only trusted orchestration may call this module."""
 import subprocess
+from typing import Optional
 from uuid import uuid4
 from .chat import ROLES, TaskResult, Turn
+from .runlog import SQLiteRunLog
 
 
 class ExecutionSession:
     """One private volume per role; volumes live until close(). No host mounts."""
-    def __init__(self, image='python:3.12-slim', timeout=15):
+    def __init__(self, image='python:3.12-slim', timeout=15,
+                 run_log: Optional[SQLiteRunLog] = None):
         if timeout <= 0:
             raise ValueError('timeout must be positive')
         self.image, self.timeout = image, timeout
+        self.run_log = run_log
         self.roles = tuple(r.id for r in ROLES)
         self.prefix = 'arin-b-' + uuid4().hex
         self.volumes = {}
@@ -63,32 +67,62 @@ class ExecutionSession:
         channel = 'private:' + target if target else 'group'
         root = str(uuid4())
         results = []
-        for role in recipients:
-            task = str(uuid4())
-            name = self.prefix + '-' + task
-            args = ['run', '--rm', '-i', '--name', name, '--network=none',
-                    '--read-only', '--user=65534:65534', '--cap-drop=ALL',
-                    '--security-opt=no-new-privileges', '--pids-limit=64',
-                    '--memory=128m', '--memory-swap=128m', '--cpus=1',
-                    '--ulimit', 'fsize=1048576:1048576',
-                    '--tmpfs', '/tmp:rw,noexec,nosuid,size=16m',
-                    '--mount', 'type=volume,src=' + self.volumes[role] + ',dst=/workspace,volume-nocopy',
-                    '--workdir=/workspace', '--env', 'ROLE_ID=' + role,
-                    self.image, 'python', '-B', '-']
-            try:
-                result = self._docker(args, input=text, timeout=self.timeout)
-                status = 'succeeded' if result.returncode == 0 else 'failed'
-                content = 'exit_code=%s\nstdout:\n%s\nstderr:\n%s' % (
-                    result.returncode, result.stdout, result.stderr)
-            except subprocess.TimeoutExpired:
-                status, content = 'failed', 'Execution timed out after %s seconds' % self.timeout
-            finally:
-                cleanup = self._docker(['rm', '-f', name])
-                if cleanup.returncode and 'No such container' not in cleanup.stderr:
-                    raise RuntimeError('Container cleanup failed: ' + cleanup.stderr)
-            results.append(TaskResult(task, root, role, recipients, channel, status, content))
-        return Turn(root, recipients, channel,
-                    'succeeded' if all(r.status == 'succeeded' for r in results) else 'failed', tuple(results))
+        if self.run_log:
+            self.run_log.start(root, None, 'orchestrator')
+        try:
+            for role in recipients:
+                task = str(uuid4())
+                name = self.prefix + '-' + task
+                args = ['run', '--rm', '-i', '--name', name, '--network=none',
+                        '--read-only', '--user=65534:65534', '--cap-drop=ALL',
+                        '--security-opt=no-new-privileges', '--pids-limit=64',
+                        '--memory=128m', '--memory-swap=128m', '--cpus=1',
+                        '--ulimit', 'fsize=1048576:1048576',
+                        '--tmpfs', '/tmp:rw,noexec,nosuid,size=16m',
+                        '--mount', 'type=volume,src=' + self.volumes[role] + ',dst=/workspace,volume-nocopy',
+                        '--workdir=/workspace', '--env', 'ROLE_ID=' + role,
+                        self.image, 'python', '-B', '-']
+                if self.run_log:
+                    self.run_log.start(task, root, role)
+                status = 'failed'
+                error = None
+                try:
+                    try:
+                        result = self._docker(args, input=text, timeout=self.timeout)
+                        status = 'succeeded' if result.returncode == 0 else 'failed'
+                        content = 'exit_code=%s\nstdout:\n%s\nstderr:\n%s' % (
+                            result.returncode, result.stdout, result.stderr)
+                        if status == 'failed':
+                            error = 'Execution exited with code %s' % result.returncode
+                    except subprocess.TimeoutExpired:
+                        status, error = 'failed', 'Execution timed out after %s seconds' % self.timeout
+                        content = error
+                except BaseException as exc:
+                    error = '%s: %s' % (type(exc).__name__, exc)
+                    raise
+                finally:
+                    try:
+                        cleanup = self._docker(['rm', '-f', name])
+                        if cleanup.returncode and 'No such container' not in cleanup.stderr:
+                            raise RuntimeError('Container cleanup failed: ' + cleanup.stderr)
+                    except BaseException as exc:
+                        status = 'failed'
+                        error = '%s: %s' % (type(exc).__name__, exc)
+                        raise
+                    finally:
+                        if self.run_log:
+                            self.run_log.finish(task, status, error)
+                results.append(TaskResult(task, root, role, recipients, channel, status, content))
+            turn = Turn(root, recipients, channel,
+                        'succeeded' if all(r.status == 'succeeded' for r in results) else 'failed',
+                        tuple(results))
+        except BaseException as exc:
+            if self.run_log:
+                self.run_log.finish(root, 'failed', '%s: %s' % (type(exc).__name__, exc))
+            raise
+        if self.run_log:
+            self.run_log.finish(root, turn.status)
+        return turn
 
 
 def main():
@@ -100,7 +134,7 @@ def main():
     parser.add_argument('--to', choices=[r.id for r in ROLES])
     args = parser.parse_args()
     source = Path(args.script).read_text(encoding='utf-8')
-    with ExecutionSession() as session:
+    with ExecutionSession(run_log=SQLiteRunLog()) as session:
         turn = session.send(source, args.to)
         display(turn)
         return 0 if turn.status == 'succeeded' else 1
