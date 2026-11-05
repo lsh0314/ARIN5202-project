@@ -11,11 +11,13 @@ from .runlog import SQLiteRunLog
 class ExecutionSession:
     """One private volume per role; volumes live until close(). No host mounts."""
     def __init__(self, image='python:3.12-slim', timeout=15,
-                 run_log: Optional[SQLiteRunLog] = None):
+                 run_log: Optional[SQLiteRunLog] = None,
+                 root_task_id: Optional[str] = None):
         if timeout <= 0:
             raise ValueError('timeout must be positive')
         self.image, self.timeout = image, timeout
         self.run_log = run_log
+        self.root_task_id = root_task_id
         self.roles = tuple(r.id for r in ROLES)
         self.prefix = 'arin-b-' + uuid4().hex
         self.volumes = {}
@@ -41,24 +43,33 @@ class ExecutionSession:
                 if result.returncode:
                     raise RuntimeError('Cannot initialize workspace: ' + result.stderr)
             return self
-        except BaseException:
-            self.close()
+        except BaseException as exc:
+            try:
+                self.close()
+            except Exception as cleanup_exc:
+                raise RuntimeError(
+                    'Sandbox initialization failed: %s; cleanup failed: %s' %
+                    (exc, cleanup_exc)) from exc
             raise
 
     def close(self):
         errors = []
         for role, volume in list(self.volumes.items()):
-            result = self._docker(['volume', 'rm', volume])
-            if result.returncode:
-                errors.append(result.stderr)
-            else:
+            try:
+                result = self._docker(['volume', 'rm', volume])
+                if result.returncode:
+                    errors.append(result.stderr)
+                    continue
                 del self.volumes[role]
+            except Exception as exc:
+                errors.append('%s: %s' % (type(exc).__name__, exc))
         self.closed = True
         if errors:
-            if self.run_log and self._last_root_task_id:
+            task_id = self._last_root_task_id or self.root_task_id
+            if self.run_log and task_id:
                 try:
                     self.run_log.mark_failed(
-                        self._last_root_task_id,
+                        task_id,
                         'Sandbox cleanup failed: ' + '; '.join(errors))
                 except Exception as exc:
                     errors.append('Run log update failed: %s: %s' %
@@ -76,11 +87,13 @@ class ExecutionSession:
             raise RuntimeError('Use ExecutionSession as a context manager')
         recipients = (target,) if target else self.roles
         channel = 'private:' + target if target else 'group'
-        root = str(uuid4())
+        root = self.root_task_id or str(uuid4())
+        owns_root = self.root_task_id is None
         results = []
         if self.run_log:
             self._last_root_task_id = root
-            self.run_log.start(root, None, 'orchestrator')
+            if owns_root:
+                self.run_log.start(root, None, 'orchestrator')
         try:
             for role in recipients:
                 task = str(uuid4())
@@ -129,10 +142,10 @@ class ExecutionSession:
                         'succeeded' if all(r.status == 'succeeded' for r in results) else 'failed',
                         tuple(results))
         except BaseException as exc:
-            if self.run_log:
+            if self.run_log and owns_root:
                 self.run_log.finish(root, 'failed', '%s: %s' % (type(exc).__name__, exc))
             raise
-        if self.run_log:
+        if self.run_log and owns_root:
             self.run_log.finish(root, turn.status)
         return turn
 
@@ -146,34 +159,33 @@ def main(argv=None):
     parser.add_argument('--to', choices=[r.id for r in ROLES])
     args = parser.parse_args(argv)
     run_log = SQLiteRunLog()
+    root = str(uuid4())
+    run_log.start(root, None, 'orchestrator')
     try:
         source = Path(args.script).read_text(encoding='utf-8')
     except (OSError, UnicodeError) as exc:
-        root = str(uuid4())
-        run_log.start(root, None, 'orchestrator')
-        run_log.finish(root, 'failed', '%s: %s' % (type(exc).__name__, exc))
         print('任务 %s | failed | %s' % (root, exc), file=sys.stderr)
+        run_log.finish(root, 'failed', '%s: %s' % (type(exc).__name__, exc))
         return 1
     turn = None
     try:
-        with ExecutionSession(run_log=run_log) as session:
+        with ExecutionSession(run_log=run_log, root_task_id=root) as session:
             turn = session.send(source, args.to)
-    except RuntimeError as exc:
         if turn is None:
-            raise
-        record = run_log.get(turn.task_id)
-        if record is None or record.status != 'failed':
-            raise
+            raise RuntimeError('Sandbox entry completed without a task result')
+        display(turn)
+        run_log.finish(root, turn.status)
+    except Exception as exc:
+        record = run_log.get(root)
+        if record is not None and record.status in ('running', 'succeeded'):
+            run_log.mark_failed(root, '%s: %s' % (type(exc).__name__, exc))
         print(str(exc), file=sys.stderr)
-        display(replace(turn, status='failed'))
+        if turn is not None:
+            display(replace(turn, status='failed'))
+        else:
+            print('任务 %s | failed' % root)
         return 1
-    if turn is None:
-        raise RuntimeError('Sandbox entry completed without a task result')
-    record = run_log.get(turn.task_id)
-    if record is None:
-        raise RuntimeError('Run log is missing task id: ' + turn.task_id)
-    display(replace(turn, status=record.status))
-    return 0 if record.status == 'succeeded' else 1
+    return 0 if turn.status == 'succeeded' else 1
 
 
 if __name__ == '__main__':

@@ -123,9 +123,8 @@ class RunLogTests(unittest.TestCase):
             session = ExecutionSession(run_log=log)
             session.volumes = {role: 'test-' + role for role in session.roles}
             ok = subprocess.CompletedProcess([], 0, '', '')
-            failed_cleanup = subprocess.CompletedProcess([], 1, '', 'cannot remove volume')
             with patch.object(session, '_docker',
-                              side_effect=[ok, ok, failed_cleanup, ok]):
+                              side_effect=[ok, ok, OSError('cannot remove volume'), ok]) as docker:
                 turn = session.send('pass', 'analyst')
                 with self.assertRaisesRegex(RuntimeError, 'Sandbox cleanup failed'):
                     session.close()
@@ -133,6 +132,7 @@ class RunLogTests(unittest.TestCase):
             self.assertEqual(log.get(turn.task_id).status, 'failed')
             self.assertIn('cannot remove volume', log.get(turn.task_id).error)
             self.assertEqual(log.children(turn.task_id)[0].status, 'succeeded')
+            self.assertEqual(docker.call_count, 4)
 
     def test_cli_reports_failed_when_session_cleanup_fails(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -164,10 +164,11 @@ class RunLogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             log = SQLiteRunLog(Path(directory) / 'runs.sqlite3', clock=SteppingClock())
             output = io.StringIO()
+            status_output = io.StringIO()
             with patch('multiagent.sandbox.SQLiteRunLog', return_value=log):
                 with patch('multiagent.sandbox.uuid4', return_value=UUID(int=7)):
                     with patch('multiagent.sandbox.ExecutionSession') as execution_session:
-                        with redirect_stderr(output):
+                        with redirect_stderr(output), redirect_stdout(status_output):
                             result = sandbox_main(['--script', str(Path(directory) / 'missing.py')])
 
             self.assertEqual(result, 1)
@@ -175,7 +176,60 @@ class RunLogTests(unittest.TestCase):
             record = log.get(str(UUID(int=7)))
             self.assertEqual(record.status, 'failed')
             self.assertIn('FileNotFoundError', record.error)
-            self.assertIn(record.task_id, output.getvalue())
+            self.assertIn(record.task_id, output.getvalue() + status_output.getvalue())
+
+    def test_initialization_exception_is_persisted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = SQLiteRunLog(Path(directory) / 'runs.sqlite3', clock=SteppingClock())
+            script = Path(directory) / 'script.py'
+            script.write_text('pass\n', encoding='utf-8')
+            stderr = io.StringIO()
+            stdout = io.StringIO()
+            with patch('multiagent.sandbox.SQLiteRunLog', return_value=log):
+                with patch('multiagent.sandbox.uuid4',
+                           side_effect=[UUID(int=7), UUID(int=8)]):
+                    with patch.object(ExecutionSession, '_docker',
+                                      side_effect=FileNotFoundError('Docker daemon unavailable')):
+                        with redirect_stderr(stderr):
+                            with redirect_stdout(stdout):
+                                result = sandbox_main(['--script', str(script)])
+
+            self.assertEqual(result, 1)
+            self.assertIn('Docker daemon unavailable', stderr.getvalue())
+            self.assertIn(str(UUID(int=7)), stdout.getvalue())
+            record = log.get(str(UUID(int=7)))
+            self.assertEqual(record.status, 'failed')
+            self.assertIn('FileNotFoundError', record.error)
+
+    def test_cli_root_duration_includes_session_initialization_and_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = SQLiteRunLog(Path(directory) / 'runs.sqlite3', clock=SteppingClock())
+            script = Path(directory) / 'script.py'
+            script.write_text('pass\n', encoding='utf-8')
+            ok = subprocess.CompletedProcess([], 0, '', '')
+            docker_calls = []
+
+            def docker(args, **kwargs):
+                docker_calls.append(args)
+                root_record = log.get(str(UUID(int=7)))
+                self.assertEqual(root_record.status, 'running')
+                return ok
+
+            with patch('multiagent.sandbox.SQLiteRunLog', return_value=log):
+                with patch('multiagent.sandbox.uuid4',
+                           side_effect=[UUID(int=7), UUID(int=8), UUID(int=9)]):
+                    with patch.object(ExecutionSession, '_docker', side_effect=docker):
+                        with redirect_stdout(io.StringIO()):
+                            result = sandbox_main(['--script', str(script), '--to', 'analyst'])
+
+            self.assertEqual(result, 0)
+            self.assertEqual(docker_calls[0][0:2], ['volume', 'create'])
+            self.assertEqual(docker_calls[-1][0:2], ['volume', 'rm'])
+            record = log.get(str(UUID(int=7)))
+            self.assertEqual(record.status, 'succeeded')
+            self.assertEqual(record.duration_seconds, 3.0)
+            child = log.children(record.task_id)[0]
+            self.assertEqual(child.parent_task_id, record.task_id)
 
     def test_elapsed_seconds_reports_exact_five_second_interval(self):
         with tempfile.TemporaryDirectory() as directory:
