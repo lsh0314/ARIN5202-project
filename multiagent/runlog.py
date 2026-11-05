@@ -97,6 +97,15 @@ class SQLiteRunLog:
             if result.rowcount != 1:
                 raise ValueError('No running task found for id: ' + task_id)
 
+    def mark_failed(self, task_id: str, error: str) -> None:
+        with self._transaction() as connection:
+            result = connection.execute(
+                '''UPDATE task_runs SET ended_at = ?, status = 'failed', error = ?
+                   WHERE task_id = ? AND status IN ('running', 'succeeded') ''',
+                (self._now(), error, task_id))
+            if result.rowcount != 1:
+                raise ValueError('No active task found for id: ' + task_id)
+
     @staticmethod
     def _record(row):
         if row is None:

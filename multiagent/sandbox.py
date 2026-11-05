@@ -1,5 +1,7 @@
 """Docker execution boundary. Only trusted orchestration may call this module."""
 import subprocess
+import sys
+from dataclasses import replace
 from typing import Optional
 from uuid import uuid4
 from .chat import ROLES, TaskResult, Turn
@@ -18,6 +20,7 @@ class ExecutionSession:
         self.prefix = 'arin-b-' + uuid4().hex
         self.volumes = {}
         self.closed = False
+        self._last_root_task_id = None
 
     def _docker(self, args, **kwargs):
         return subprocess.run(['docker'] + args, capture_output=True, text=True,
@@ -52,6 +55,14 @@ class ExecutionSession:
                 del self.volumes[role]
         self.closed = True
         if errors:
+            if self.run_log and self._last_root_task_id:
+                try:
+                    self.run_log.mark_failed(
+                        self._last_root_task_id,
+                        'Sandbox cleanup failed: ' + '; '.join(errors))
+                except Exception as exc:
+                    errors.append('Run log update failed: %s: %s' %
+                                  (type(exc).__name__, exc))
             raise RuntimeError('Sandbox cleanup failed: ' + '; '.join(errors))
 
     def __exit__(self, *args):
@@ -68,6 +79,7 @@ class ExecutionSession:
         root = str(uuid4())
         results = []
         if self.run_log:
+            self._last_root_task_id = root
             self.run_log.start(root, None, 'orchestrator')
         try:
             for role in recipients:
@@ -125,19 +137,43 @@ class ExecutionSession:
         return turn
 
 
-def main():
+def main(argv=None):
     import argparse
     from pathlib import Path
     from .__main__ import display
     parser = argparse.ArgumentParser(description='Execute an explicit Python script in role sandboxes (no LLM)')
     parser.add_argument('--script', required=True, help='Trusted local Python source file')
     parser.add_argument('--to', choices=[r.id for r in ROLES])
-    args = parser.parse_args()
-    source = Path(args.script).read_text(encoding='utf-8')
-    with ExecutionSession(run_log=SQLiteRunLog()) as session:
-        turn = session.send(source, args.to)
-        display(turn)
-        return 0 if turn.status == 'succeeded' else 1
+    args = parser.parse_args(argv)
+    run_log = SQLiteRunLog()
+    try:
+        source = Path(args.script).read_text(encoding='utf-8')
+    except (OSError, UnicodeError) as exc:
+        root = str(uuid4())
+        run_log.start(root, None, 'orchestrator')
+        run_log.finish(root, 'failed', '%s: %s' % (type(exc).__name__, exc))
+        print('任务 %s | failed | %s' % (root, exc), file=sys.stderr)
+        return 1
+    turn = None
+    try:
+        with ExecutionSession(run_log=run_log) as session:
+            turn = session.send(source, args.to)
+    except RuntimeError as exc:
+        if turn is None:
+            raise
+        record = run_log.get(turn.task_id)
+        if record is None or record.status != 'failed':
+            raise
+        print(str(exc), file=sys.stderr)
+        display(replace(turn, status='failed'))
+        return 1
+    if turn is None:
+        raise RuntimeError('Sandbox entry completed without a task result')
+    record = run_log.get(turn.task_id)
+    if record is None:
+        raise RuntimeError('Run log is missing task id: ' + turn.task_id)
+    display(replace(turn, status=record.status))
+    return 0 if record.status == 'succeeded' else 1
 
 
 if __name__ == '__main__':
