@@ -30,13 +30,30 @@ python3 -m multiagent --message '请分别说明你们的职责。'
 
 每条人类消息产生一个根任务，每个接收角色产生一个子任务。屏幕显示任务编号、频道、角色、状态和实际回答。单次模式出现模型失败时返回退出码 1；交互模式保留会话，可继续输入。每次 HTTP 请求超时为 45 秒，不自动重试；两个角色按顺序请求，因此一次群聊可能等待两次请求。
 
+第一轮联合验收需要 HKGAI 配置和已启动的 Docker。将脚本保存为本地 Python 文件，例如写入以下内容：
+
+```python
+import os
+from pathlib import Path
+
+Path("same.txt").write_text(os.environ["ROLE_ID"])
+print(Path("same.txt").read_text())
+```
+
+```sh
+python3 -B -m multiagent --message '请两个角色确认收到沙箱验收任务。' --script /absolute/path/to/probe.py
+python3 -B -m multiagent.runlog <TASK_ID>
+```
+
+群聊成功后，两个角色在各自沙箱执行用户选定的同一脚本，分别输出自己的角色编号。群聊和执行共享根任务编号；查询该编号可找到两条沙箱子任务及耗时。对话回复和脚本输出只显示在终端。
+
 ## 角色与信息边界
 
 - `analyst`：分析员；`reviewer`：审阅员。稳定编号供 B、C 接入，名称与职责集中在 `multiagent/chat.py` 的 `ROLES` 中。
 - 每个角色的私聊是独立频道，群聊另有共享频道。私聊历史不会加入群聊请求，群聊历史也不会自动加入私聊。
 - 两个角色收到相同的本轮群消息及此前群聊记录。本轮两人回答完成后，署名回复进入下一轮群聊上下文。
 - 上下文仅保存在当前进程内，退出即清空；不属于第二轮的独立持久记忆。长会话目前没有自动截断策略，接口拒绝过长输入时显示失败。
-- 当前没有执行工具、沙箱、自主转派、人工批准流程或正式评估器。固定群发不等同于自主分工；对话隔离不等同于文件系统隔离。
+- 文本消息进入模型；沙箱入口只执行用户通过 `--script` 显式选定的本地脚本。自主转派、人工批准和正式评估安排在后续轮次。
 
 ## HKGAI 接口依据
 
@@ -77,7 +94,7 @@ python -B -m multiagent.sandbox --script /absolute/path/to/example.py
 # 只发给一个角色：追加 --to analyst 或 --to reviewer
 ```
 
-这是显式 Python 脚本入口，原有 `python -m multiagent` 仍为文本聊天，不自动执行模型输出。
+这是无需 HKGAI 的独立脚本入口。也可通过上文的群聊入口显式运行本地脚本。
 编排侧使用 `with ExecutionSession() as session: session.send(source, target=None)`；
 返回与聊天相同的 Turn/TaskResult，包含父子任务编号、接收范围、角色、状态及实际输出。
 运行记录通过 `ExecutionSession(run_log=SQLiteRunLog())` 接入；`python -m multiagent.sandbox`
@@ -92,8 +109,7 @@ stdout/stderr 不写入记录。
 python -m multiagent.runlog <TASK_ID>
 ```
 
-传入子任务编号时查询该子任务；报告按实际起止时间计算秒数。记录只覆盖显式沙箱执行入口；
-`python -m multiagent` 文本聊天仍不会执行代码，也不属于此运行日志入口。
+传入子任务编号时查询该子任务；报告按实际起止时间计算秒数。运行记录覆盖显式脚本任务，包括独立沙箱入口和群聊的 `--script` 模式。
 C 的离线验收记录见 `PHASE1_C_ACCEPTANCE.md`。
 
 每个会话为两个角色分别创建私有 Docker volume；每次调用创建独立执行容器，

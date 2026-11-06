@@ -48,14 +48,14 @@ class ChatSession:
         # Room separation also prevents a private conversation leaking into group replies.
         self._history = {}
 
-    def send(self, text, target=None):
+    def send(self, text, target=None, *, task_id=None):
         if not text.strip():
             raise ValueError('消息不能为空。')
         if target is not None and target not in self.roles:
             raise ValueError('未知角色：' + target)
         recipients = (target,) if target else tuple(self.roles)
         channel = 'private:' + target if target else 'group'
-        root_id = str(uuid4())
+        root_id = task_id if task_id is not None else str(uuid4())
         results = []
         # Both roles receive the same group transcript, without same-turn ordering bias.
         history = self._history.get(channel, [])

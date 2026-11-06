@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import UUID
 from unittest.mock import patch
 
+from multiagent.__main__ import main as chat_main
 from multiagent.runlog import SQLiteRunLog, main as runlog_main
 from multiagent.sandbox import ExecutionSession, main as sandbox_main
 
@@ -24,6 +25,39 @@ class SteppingClock:
 
 
 class RunLogTests(unittest.TestCase):
+    def test_group_script_shares_chat_task_id_and_runs_only_supplied_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = SQLiteRunLog(Path(directory) / 'runs.sqlite3')
+            script = Path(directory) / 'script.py'
+            source = 'print("user-selected script")\n'
+            script.write_text(source, encoding='utf-8')
+            stdout = io.StringIO()
+            inputs = []
+
+            def docker(args, **kwargs):
+                if 'input' in kwargs:
+                    inputs.append(kwargs['input'])
+                return subprocess.CompletedProcess(args, 0, '', '')
+
+            with patch('multiagent.__main__.load_env'), \
+                 patch('multiagent.__main__.HKGAIClient') as provider, \
+                 patch('multiagent.__main__.SQLiteRunLog', return_value=log), \
+                 patch.object(ExecutionSession, '_docker', side_effect=docker), \
+                 redirect_stdout(stdout):
+                provider.return_value.complete.return_value = 'raise SystemExit(99)'
+                result = chat_main(['--message', '群聊验收', '--script', str(script)])
+
+            self.assertEqual(result, 0)
+            self.assertEqual(inputs, [source, source])
+            output = stdout.getvalue()
+            task_id = output.split('任务 ', 1)[1].split(' |', 1)[0]
+            self.assertEqual(output.count('任务 %s | group | succeeded' % task_id), 2)
+            self.assertEqual(log.get(task_id).status, 'succeeded')
+            children = log.children(task_id)
+            self.assertEqual({child.owner for child in children}, {'analyst', 'reviewer'})
+            self.assertTrue(all(child.status == 'succeeded' and child.task_id in output
+                                for child in children))
+
     def test_sandbox_entry_records_success_and_execution_failure_by_id(self):
         with tempfile.TemporaryDirectory() as directory:
             log = SQLiteRunLog(Path(directory) / 'runs.sqlite3', clock=SteppingClock())
