@@ -4,6 +4,7 @@ import sys
 from dataclasses import replace
 from typing import Optional
 from uuid import uuid4
+from .filetools import tool_source
 from .chat import ROLES, TaskResult, Turn
 from .runlog import SQLiteRunLog
 
@@ -79,6 +80,12 @@ class ExecutionSession:
     def __exit__(self, *args):
         self.close()
 
+    def call_tool(self, role, operation, path, content=None):
+        """Dispatch a single-role workspace action and return its logged Turn."""
+        if role not in self.roles:
+            raise ValueError('Workspace tools require one known role')
+        return self.send(tool_source(operation, path, content), target=role)
+
     def send(self, text, target=None):
         """Execute explicit Python source, not natural-language/model responses."""
         if not text.strip() or (target is not None and target not in self.roles):
@@ -110,10 +117,12 @@ class ExecutionSession:
                 if self.run_log:
                     self.run_log.start(task, root, role)
                 status = 'failed'
+                stdout = None
                 error = None
                 try:
                     try:
                         result = self._docker(args, input=text, timeout=self.timeout)
+                        stdout = result.stdout
                         status = 'succeeded' if result.returncode == 0 else 'failed'
                         content = 'exit_code=%s\nstdout:\n%s\nstderr:\n%s' % (
                             result.returncode, result.stdout, result.stderr)
@@ -137,7 +146,7 @@ class ExecutionSession:
                     finally:
                         if self.run_log:
                             self.run_log.finish(task, status, error)
-                results.append(TaskResult(task, root, role, recipients, channel, status, content))
+                results.append(TaskResult(task, root, role, recipients, channel, status, content, stdout=stdout))
             turn = Turn(root, recipients, channel,
                         'succeeded' if all(r.status == 'succeeded' for r in results) else 'failed',
                         tuple(results))

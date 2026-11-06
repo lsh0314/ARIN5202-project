@@ -123,3 +123,40 @@ C 的离线验收记录见 `PHASE1_C_ACCEPTANCE.md`。
 镜像目前使用可变标签；正式复跑应记录或固定镜像摘要。
 异常退出或主机断电可能留下 `arin-b-` 资源，应人工核对归属后清理，不批量清理其他项目。
 自然语言委派、工具授权、完整文件工具及长期记忆按后续轮次实现。
+
+## 第二轮④：在角色卷内编辑和运行脚本
+
+可信编排器在同一个 `with ExecutionSession(run_log=log) as session` 内多次调用
+`session.call_tool(role, operation, path, content=None)`。每次必须指定一个已知角色。
+路径使用卷内相对路径。文件工具处理 UTF-8 文本；文档产物使用 .md/.txt，Python 脚本使用 .py。
+
+| operation | 行为 |
+| --- | --- |
+| create | 使用 content 新建文件，可创建父目录；目标已存在则失败 |
+| read | 读取已有文件，文本见结果的 stdout |
+| update | 使用 content 整体替换已有文件 |
+| delete | 删除已有文件 |
+| test / run | 运行指定的 .py 文件，以进程退出状态判定成败；test 应指定可直接运行的测试脚本（assert 或 unittest.main） |
+
+例如，在角色卷里创建并运行脚本：
+
+```python
+from multiagent.sandbox import ExecutionSession
+from multiagent.runlog import SQLiteRunLog
+
+with ExecutionSession(run_log=SQLiteRunLog()) as session:
+    created = session.call_tool('analyst', 'create', 'sum.py', 'print(2 + 3)')
+    if created.status == 'succeeded':
+        answer = session.call_tool('analyst', 'run', 'sum.py').results[0]
+        if answer.status == 'succeeded':
+            print(answer.stdout.strip())  # 5
+```
+
+返回 Turn，含该角色的一个 TaskResult。stdout 是可交付的输出，content 保留原先的退出码及诊断文本。
+参数无效会在调度前抛 ValueError；容器内文件不存在或测试失败则返回 failed。
+每次调用默认产生根任务及执行子任务。若属于同一上层任务，
+编排器先在 SQLiteRunLog 建立根记录，再以 root_task_id 和 run_log 构造会话，并负责结束该根记录。
+跨角色投递前由 A 验证委派关系、选择接收方和需要的输出。工具不共享角色卷。
+测试脚本必须实际执行断言；单纯定义测试函数的文件可能以 0 退出。
+
+真实验收：`python -B scripts/verify_filetools.py`。脚本使用临时日志库，不需要 HKGAI。

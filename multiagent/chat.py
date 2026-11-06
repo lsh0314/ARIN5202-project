@@ -28,6 +28,7 @@ class TaskResult:
     channel: str
     status: str
     content: str
+    stdout: Optional[str] = None
 
 
 @dataclass(frozen=True)
