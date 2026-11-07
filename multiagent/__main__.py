@@ -7,12 +7,14 @@ from .chat import ChatSession, ROLES
 from .hkgai import HKGAIClient, ModelError, load_env
 from .runlog import SQLiteRunLog
 from .sandbox import ExecutionSession
+from .orchestrator import Orchestrator
 
 
 HELP = '''命令：
   /dm analyst 消息    与分析员私聊
   /dm reviewer 消息   与审阅员私聊
   /group 消息         向两个角色发送群消息
+  /task 目标          自主分工、转派并在临时沙箱执行
   /help               查看帮助
   /quit               退出
 普通文本默认发到群聊。上下文只在当前进程内保存，私聊与群聊分开。'''
@@ -23,6 +25,28 @@ def display(turn):
     for result in turn.results:
         print('[%s | %s | 子任务 %s]\n%s' % (
             result.role_id, result.status, result.task_id, result.content))
+
+
+def run_task(client, goal):
+    log = SQLiteRunLog()
+    def progress(event):
+        print('[%s] %s | %s' % (event['kind'], event['role'], event['task_id']), flush=True)
+    orchestrator = Orchestrator(client, log, on_event=progress)
+    try:
+        turn = orchestrator.run(goal)
+    finally:
+        if orchestrator.events:
+            root = orchestrator.events[0]['task_id']
+            trace = log.path.parent / 'traces' / (root + '.md')
+            try:
+                orchestrator.save_trace(trace)
+            except (OSError, UnicodeError) as exc:
+                print('警告：轨迹保存失败（%s）：%s。任务结果仍会显示，运行状态未改变。' %
+                      (trace, exc), file=sys.stderr)
+            else:
+                print('协作轨迹：%s' % trace)
+    display(turn)
+    return 0 if turn.status == 'succeeded' else 1
 
 
 def run_group_script(session, message, script):
@@ -59,7 +83,10 @@ def main(argv=None):
     parser.add_argument('--message', help='发送单条消息后退出')
     parser.add_argument('--to', choices=[r.id for r in ROLES], help='指定私聊角色；省略则群聊')
     parser.add_argument('--script', type=Path, help='在群聊各角色的沙箱运行指定的本地 Python 脚本')
+    parser.add_argument('--task', help='自主完成目标（使用 HKGAI 和 Docker）')
     args = parser.parse_args(argv)
+    if args.task is not None and (args.message is not None or args.to or args.script is not None):
+        parser.error('--task 不与 --message、--to 或 --script 同用')
     if args.to and args.message is None:
         parser.error('--to 需要配合 --message')
     if args.script is not None and (args.message is None or args.to):
@@ -67,6 +94,8 @@ def main(argv=None):
     load_env()
     try:
         session = ChatSession(HKGAIClient())
+        if args.task is not None:
+            return run_task(session.client, args.task)
         if args.script is not None:
             return run_group_script(session, args.message, args.script)
         if args.message is not None:
@@ -87,6 +116,9 @@ def main(argv=None):
                 print(HELP)
                 continue
             try:
+                if line.startswith('/task '):
+                    run_task(session.client, line[len('/task '):])
+                    continue
                 target = None
                 if line.startswith('/dm '):
                     parts = line.split(maxsplit=2)

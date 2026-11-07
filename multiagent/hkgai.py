@@ -46,7 +46,14 @@ class HKGAIClient:
         self.opener = build_opener(NoRedirect())
 
     def complete(self, messages):
-        body = json.dumps({'model': self.model, 'messages': messages, 'stream': False}).encode('utf-8')
+        return self._complete(messages)
+
+    def complete_structured(self, messages):
+        # Stop before simulated tool/system turns; actual results only come from our runner.
+        return self._complete(messages, stop=['<system>', '</system>', '<tool>', '</tool>'])
+
+    def _complete(self, messages, **options):
+        body = json.dumps(dict(model=self.model, messages=messages, stream=False, **options)).encode('utf-8')
         request = Request(self.url, data=body, headers={
             'Authorization': 'Bearer ' + self.key,
             'Content-Type': 'application/json',

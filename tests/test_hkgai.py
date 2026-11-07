@@ -43,6 +43,14 @@ class AdapterTests(unittest.TestCase):
                 with self.assertRaises(ModelError):
                     client.complete([])
 
+    def test_structured_calls_stop_before_simulated_tool_turns(self):
+        client = HKGAIClient()
+        reply = io.BytesIO(b'{"choices":[{"message":{"content":"{}"}}]}')
+        with patch.object(client.opener, 'open', return_value=reply) as call:
+            self.assertEqual(client.complete_structured([]), '{}')
+        payload = json.loads(call.call_args.args[0].data)
+        self.assertEqual(payload['stop'], ['<system>', '</system>', '<tool>', '</tool>'])
+
     def test_reject_other_provider_and_redirect(self):
         os.environ['HKGAI_BASE_URL'] = 'https://example.com'
         with self.assertRaises(ModelError):
