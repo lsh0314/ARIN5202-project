@@ -80,7 +80,7 @@ python3 scripts/verify_live.py
 
 该脚本先与分析员私聊，再向两个角色群发，检查真实发送给适配器的消息中没有私聊标记。失败时返回非零退出码。模型回答文字可变化；以成功状态、接收范围和隔离断言为准。离线测试另验证审阅员私聊、跨轮上下文、部分失败、参数和异常处理。
 
-当前验收证据见 `PHASE1_A_ACCEPTANCE.md`；交接入口见 `HANDOFF.md`；课程范围对照见 `PHASE1_A_SCOPE.md`。
+第一轮验收证据见 `PHASE1_A_ACCEPTANCE.md`；第二轮 A 的验收及给 C 的交接内容统一见 `PHASE2_A_ACCEPTANCE.md`；课程范围对照见 `PHASE1_A_SCOPE.md`。
 
 ## B 第一轮：执行隔离
 
