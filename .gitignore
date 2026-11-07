@@ -9,3 +9,7 @@ __pycache__/
 *.sqlite3
 *.sqlite3-*
 .venv/
+
+# Local run traces and generated acceptance output
+evidence/
+phase2_a_results/

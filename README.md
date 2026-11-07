@@ -2,6 +2,8 @@
 
 当前已有第一轮文本对话、角色沙箱和持久运行记录，以及第二轮④文件工具与⑤自主分工入口。课程要求允许 CLI，不需要为本阶段开发网页前端。实现仅使用 Python 标准库，已在 Python 3.9.6 验证。
 
+课程文档集中在 [docs/](docs/)，包括[英文要求](docs/PROJECT_REQUIREMENTS_EN.md)、[开发计划](docs/PROJECT_PLAN_SEQUENTIAL_CN.md)和[第二轮 A 验收及 C 交接](docs/PHASE2_A_ACCEPTANCE.md)。
+
 ## 启动
 
 在项目根目录执行：
@@ -80,7 +82,7 @@ python3 scripts/verify_live.py
 
 该脚本先与分析员私聊，再向两个角色群发，检查真实发送给适配器的消息中没有私聊标记。失败时返回非零退出码。模型回答文字可变化；以成功状态、接收范围和隔离断言为准。离线测试另验证审阅员私聊、跨轮上下文、部分失败、参数和异常处理。
 
-第一轮验收证据见 `PHASE1_A_ACCEPTANCE.md`；第二轮 A 的验收及给 C 的交接内容统一见 `PHASE2_A_ACCEPTANCE.md`；课程范围对照见 `PHASE1_A_SCOPE.md`。
+第一轮验收证据见 [PHASE1_A_ACCEPTANCE.md](docs/PHASE1_A_ACCEPTANCE.md)；第二轮 A 的验收及给 C 的交接内容统一见 [PHASE2_A_ACCEPTANCE.md](docs/PHASE2_A_ACCEPTANCE.md)；课程范围对照见 [PHASE1_A_SCOPE.md](docs/PHASE1_A_SCOPE.md)。
 
 ## B 第一轮：执行隔离
 
@@ -110,7 +112,7 @@ python -m multiagent.runlog <TASK_ID>
 ```
 
 传入子任务编号时查询该子任务；报告按实际起止时间计算秒数。运行记录覆盖显式脚本任务，包括独立沙箱入口和群聊的 `--script` 模式。
-C 的离线验收记录见 `PHASE1_C_ACCEPTANCE.md`。
+C 的离线验收记录见 [PHASE1_C_ACCEPTANCE.md](docs/PHASE1_C_ACCEPTANCE.md)。
 
 每个会话为两个角色分别创建私有 Docker volume；每次调用创建独立执行容器，
 同角色在会话内保留文件。退出会话删除私有卷，不提供跨会话持久文件或记忆。
@@ -195,3 +197,5 @@ python3 -B -m unittest discover -s tests -v
 验收脚本检查双方提议与接单、数据题至少两个任务节点与一次主动转派、另一角色真实脚本输出，以及两题提议不同。针对固定数据样例，按标签核对被引用脚本输出和摘要中的“合计45、平均15”，并要求摘要明确判定声称48错误；相反判断、矛盾数值、缺失或无法识别的表述不会自动通过，需人工审阅。这是保守的固定样例检查，不是通用自然语言正确性评估器。查看输出目录的 data.md/text.md 对比工具选择和分析质量；对应 *_runs.md 可核查父子关系和耗时。只检查既有轨迹可使用 `--check-traces DATA_MD TEXT_MD`，无需网络。
 
 CLI 保存轨迹失败时会在错误输出中报告目标路径和原因，继续显示任务结果，并允许后续交互；不会把证据保存故障改写为任务执行失败，也不会打印保存成功的提示。
+
+运行轨迹和验收输出默认写入本地 `evidence/`，由 Git 忽略。离线测试使用测试代码内的固定样例。本地有真实轨迹时，可用 `--check-traces` 额外复核。

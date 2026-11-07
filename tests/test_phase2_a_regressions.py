@@ -8,18 +8,39 @@ from unittest.mock import patch
 from multiagent.__main__ import main, run_task
 from multiagent.chat import TaskResult, Turn
 from multiagent.runlog import SQLiteRunLog
-from scripts.verify_delegation import check_fixture_summary, read_trace, validate
-
-
-ROOT = Path(__file__).resolve().parents[1]
+from scripts.verify_delegation import check_fixture_summary, validate
 
 
 class AcceptanceTests(unittest.TestCase):
     def traces(self):
-        return (read_trace(ROOT / 'evidence/phase2_a/data.md'),
-                read_trace(ROOT / 'evidence/phase2_a/text.md'))
+        # Synthetic protocol fixtures keep regressions independent of local runs.
+        evidence = {'fixture-run': {
+            'owner': 'reviewer', 'operation': 'run', 'path': 'calc.py',
+            'stdout': 'total = 45\naverage = 15\n',
+        }}
+        data = [
+            {'kind': 'model', 'role': 'analyst', 'response': {'plan': '汇总数据'}},
+            {'kind': 'model', 'role': 'reviewer', 'response': {'plan': '计算并复核'}},
+            {'kind': 'accepted', 'role': 'analyst'},
+            {'kind': 'accepted', 'role': 'reviewer'},
+            {'kind': 'delegated', 'role': 'analyst', 'recipient': 'reviewer'},
+            {'kind': 'tool', 'role': 'reviewer', 'operation': 'run',
+             'status': 'succeeded', 'result_id': 'fixture-run'},
+            {'kind': 'delivered', 'role': 'reviewer', 'recipient': 'analyst',
+             'evidence': evidence},
+            {'kind': 'finished', 'role': 'analyst', 'recipient': 'human',
+             'text': '合计45人，平均15人，声称48人错误。', 'evidence': evidence},
+        ]
+        text = [
+            {'kind': 'model', 'role': 'analyst', 'response': {'plan': '比较文字观点'}},
+            {'kind': 'model', 'role': 'reviewer', 'response': {'plan': '独立复核论证'}},
+            {'kind': 'accepted', 'role': 'analyst'},
+            {'kind': 'finished', 'role': 'analyst', 'recipient': 'human',
+             'text': '文字比较结果', 'evidence': {}},
+        ]
+        return data, text
 
-    def test_saved_correct_examples_pass(self):
+    def test_fixed_correct_examples_pass(self):
         validate(*self.traces())
 
     def test_incorrect_summaries_fail(self):

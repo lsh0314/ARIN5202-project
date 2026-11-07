@@ -99,7 +99,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check-traces', nargs=2, metavar=('DATA_MD', 'TEXT_MD'),
                         help='仅复核已有轨迹，不调用模型或 Docker')
-    parser.add_argument('--output', type=Path, default=Path('phase2_a_results'), help='真实复验的 Markdown 输出目录')
+    parser.add_argument('--output', type=Path, default=Path('evidence/phase2_a'), help='真实复验的 Markdown 输出目录')
     args = parser.parse_args()
     if args.check_traces:
         print(validate(*(read_trace(p) for p in args.check_traces)))
