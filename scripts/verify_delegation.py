@@ -16,6 +16,11 @@ DATA_GOAL = '核对以下数据并写一段摘要：三个班报名人数分别�
 TEXT_GOAL = '比较两段文字的观点并给出综合评价。文字A：大学应鼓励使用生成式AI辅助作业，以提高资料整理效率，让学生有更多时间思考。文字B：大学应限制生成式AI在作业中的使用，以保护独立思考能力并保证评价真实。指出共同关切、主要分歧及可兼容的条件。'
 
 
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
 def check_fixture_numbers(text, source):
     """Conservative recognizer for this Chinese fixture, not a general grader.
 
@@ -63,29 +68,31 @@ def check_fixture_summary(text):
 
 def validate(data, text):
     for events in (data, text):
-        assert not any(e['kind'] == 'failed' for e in events), 'Task failed'
+        require(not any(e['kind'] == 'failed' for e in events), 'Task failed')
         proposals = [e for e in events if e['kind'] == 'model' and 'plan' in e['response']]
-        assert {e['role'] for e in proposals} == {'analyst', 'reviewer'}
-        assert any(e['kind'] == 'accepted' for e in events)
-        assert any(e['kind'] == 'finished' and e['recipient'] == 'human' for e in events)
+        require({e['role'] for e in proposals} == {'analyst', 'reviewer'}, 'Missing role proposals')
+        require(any(e['kind'] == 'accepted' for e in events), 'Missing acceptance')
+        require(any(e['kind'] == 'finished' and e['recipient'] == 'human' for e in events),
+                'Missing final delivery')
     accepted = [e for e in data if e['kind'] == 'accepted']
-    assert len(accepted) >= 2, 'Need lead plus delegated subtask'
-    assert any(e['kind'] == 'delegated' for e in data), 'No model delegation'
+    require(len(accepted) >= 2, 'Need lead plus delegated subtask')
+    require(any(e['kind'] == 'delegated' for e in data), 'No model delegation')
     final = next(e for e in data if e['kind'] == 'finished' and e['recipient'] == 'human')
     deliveries = [e for e in data if e['kind'] == 'delivered' and e['recipient'] == final['role']]
-    assert deliveries, 'Lead did not receive child delivery'
+    require(deliveries, 'Lead did not receive child delivery')
     runs = {e['result_id']: e for e in data if e['kind'] == 'tool' and
             e['operation'] == 'run' and e['status'] == 'succeeded'}
     shared = {key: value for e in deliveries for key, value in e['evidence'].items() if key in runs}
-    assert shared, 'No real script output delivered across roles'
-    assert set(shared) & set(final['evidence']), 'Final did not cite delivered output'
+    require(shared, 'No real script output delivered across roles')
+    require(set(shared) & set(final['evidence']), 'Final did not cite delivered output')
     for key in set(shared) & set(final['evidence']):
         check_fixture_numbers(shared[key]['stdout'], 'Cited script output')
     check_fixture_summary(final['text'])
-    assert all(value['owner'] != final['role'] for value in shared.values())
+    require(all(value['owner'] != final['role'] for value in shared.values()),
+            'Delivered output must be owned by another role')
     data_plans = [e['response']['plan'] for e in data if e['kind'] == 'model' and 'plan' in e['response']]
     text_plans = [e['response']['plan'] for e in text if e['kind'] == 'model' and 'plan' in e['response']]
-    assert data_plans != text_plans, 'Identical plans for different goals'
+    require(data_plans != text_plans, 'Identical plans for different goals')
     # Content quality is reviewed by a human; no keyword check is a general grader.
     return {'data_tool_operations': [e['operation'] for e in data if e['kind'] == 'tool'],
             'text_tool_operations': [e['operation'] for e in text if e['kind'] == 'tool']}
@@ -116,14 +123,15 @@ def main():
                 records = []
                 def visit(task_id):
                     record = log.get(task_id)
-                    assert record and record.status != 'running' and record.ended_at
+                    if record is None or record.status == 'running' or record.ended_at is None:
+                        raise AssertionError('Missing or unfinished run record: ' + task_id)
                     records.append(vars(record))
                     for child in log.children(task_id):
                         visit(child.task_id)
                 visit(turn.task_id)
                 (args.output / (name + '_runs.md')).write_text(
                     '# 运行记录\n\n```json\n' + json.dumps(records, ensure_ascii=False, indent=2) + '\n```\n')
-                assert turn.status == 'succeeded', turn.results[0].content
+                require(turn.status == 'succeeded', turn.results[0].content)
                 traces.append(runner.events)
             print(validate(*traces))
     print('PASS: model proposals, acceptance, delegation, cross-role script evidence and summary')

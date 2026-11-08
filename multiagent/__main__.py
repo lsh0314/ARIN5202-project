@@ -1,4 +1,5 @@
 import argparse
+import sqlite3
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -28,12 +29,19 @@ def display(turn):
 
 
 def run_task(client, goal):
-    log = SQLiteRunLog()
     def progress(event):
         print('[%s] %s | %s' % (event['kind'], event['role'], event['task_id']), flush=True)
-    orchestrator = Orchestrator(client, log, on_event=progress)
+    try:
+        log = SQLiteRunLog()
+        orchestrator = Orchestrator(client, log, on_event=progress)
+    except (OSError, sqlite3.Error) as exc:
+        print('任务存储初始化失败：%s。任务未启动。' % exc, file=sys.stderr)
+        return 1
     try:
         turn = orchestrator.run(goal)
+    except (OSError, sqlite3.Error) as exc:
+        print('任务存储失败：%s。无法确认完整运行记录。' % exc, file=sys.stderr)
+        return 1
     finally:
         if orchestrator.events:
             root = orchestrator.events[0]['task_id']
