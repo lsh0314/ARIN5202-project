@@ -127,6 +127,11 @@ Wei 老师后续通知：HKGAI 的 API 信息已发布在课程 Information Page
 | 模型名称 | `t2_hkgai-v3_fp8_1m_e7` |
 | API Key | `<本机配置的密钥>` |
 
+课程地址保持为默认值。HKGAI Studio 当前公开文档展示另一开发地址
+`https://studio-api.hkchat.app/models/v1/chat/completions`；只有取得与该地址配套的密钥后，
+才将 `HKGAI_BASE_URL` 设为 `https://studio-api.hkchat.app/models` 并将
+`HKGAI_CHAT_PATH` 设为 `/v1/chat/completions`。地址和密钥须成对使用，不应凭 401/404 自行混换。
+
 环境变量配置示例：
 
 ```dotenv

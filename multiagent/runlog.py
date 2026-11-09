@@ -151,9 +151,17 @@ def main(argv=None):
     if record is None:
         parser.exit(1, '未找到任务编号: %s\n' % args.task_id)
     _display(record)
-    for child in run_log.children(record.task_id):
-        print('\n子任务')
+    pending = [(child, 1) for child in reversed(run_log.children(record.task_id))]
+    visited = {record.task_id}
+    while pending:
+        child, depth = pending.pop()
+        if child.task_id in visited:
+            parser.exit(1, '任务记录存在循环父子关系: %s\n' % child.task_id)
+        visited.add(child.task_id)
+        print('\n子任务（层级 %s）' % depth)
         _display(child)
+        pending.extend((item, depth + 1)
+                       for item in reversed(run_log.children(child.task_id)))
     return 0
 
 

@@ -15,6 +15,19 @@ class ProtocolError(ValueError):
     pass
 
 
+def _unique_json_object(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError('Duplicate JSON field')
+        value[key] = item
+    return value
+
+
+def _reject_json_constant(value):
+    raise ValueError('Nonstandard JSON constant')
+
+
 class ToolSession(Protocol):
     root_task_id: Optional[str]
 
@@ -79,7 +92,8 @@ class Orchestrator:
             if candidate.startswith('```json\n') and candidate.endswith('\n```'):
                 candidate = candidate[8:-4]
             try:
-                value = json.loads(candidate)
+                value = json.loads(candidate, object_pairs_hook=_unique_json_object,
+                                   parse_constant=_reject_json_constant)
                 if not isinstance(value, dict):
                     raise ValueError('Expected object')
             except (ValueError, TypeError):
@@ -189,7 +203,8 @@ class Orchestrator:
                     if PurePosixPath(path).suffix not in ('.py', '.md', '.txt'):
                         raise ProtocolError('本阶段仅支持 .py 源码和 .md/.txt 文本产物。')
                     if operation in ('create', 'update'):
-                        self.text(action['content'])
+                        if not isinstance(action['content'], str) or len(action['content']) > 24000:
+                            raise ProtocolError('文件 content 必须是字符串且不超过 24000 字符。')
                     elif action['content'] is not None:
                         raise ProtocolError('此操作的 content 必须为 null。')
                     previous = execution.root_task_id
@@ -305,7 +320,7 @@ ACTION_PROTOCOL = '''你在本次任务的私有临时沙箱内工作，没有�
 分析文本时严格区分原文明示、合理推断和未知，不能把“限制”擅自解释为“默认禁止”。
 根据目标自主选择下一步，只输出以下一种 JSON，不加额外字段：
 1. {"action":"tool","operation":"create|read|update|delete|run|test","path":"相对路径","content":null}
-create/update 的 content 是完整文本源码；其他操作必须为 null。run/test 运行已有 .py 文件。
+create/update 的 content 是完整文本源码，可为空字符串，最多 24000 字符；其他操作必须为 null。run/test 运行已有 .py 文件。
 源码文件 .py，文档和数据文本只使用 .md/.txt。Python 标准库可用，无第三方库。
 2. {"action":"delegate","to":"另一个角色编号","goal":"完整子任务目标和必要的已授权输入"}
 子角色看不到你的历史和文件，你会收到它明确交付的文本和真实工具证据。

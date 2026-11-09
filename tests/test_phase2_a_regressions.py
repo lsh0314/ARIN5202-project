@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from multiagent.__main__ import main, run_task
 from multiagent.chat import TaskResult, Turn
+from multiagent.hkgai import load_env
 from multiagent.runlog import SQLiteRunLog
 from scripts.verify_delegation import check_fixture_summary, validate
 
@@ -91,6 +92,20 @@ class AcceptanceTests(unittest.TestCase):
 
 
 class TraceFailureTests(unittest.TestCase):
+    def test_invalid_configuration_stops_cli_before_client_initialization(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / '.env'
+            config.write_bytes(b'HKGAI_API_KEY=sensitive-value\xff')
+            with patch('multiagent.__main__.load_env', side_effect=lambda: load_env(config)), \
+                    patch('multiagent.__main__.HKGAIClient') as provider, \
+                    redirect_stderr(io.StringIO()) as err, \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(main(['--message', 'hello']), 1)
+            provider.assert_not_called()
+            self.assertIn('UTF-8', err.getvalue())
+            self.assertNotIn('sensitive-value', err.getvalue())
+            self.assertNotIn('Traceback', err.getvalue())
+
     def test_failed_task_retains_failure_exit_status(self):
         with tempfile.TemporaryDirectory() as directory:
             log = SQLiteRunLog(Path(directory) / 'runs.sqlite3')

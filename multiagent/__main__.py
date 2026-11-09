@@ -59,8 +59,12 @@ def run_task(client, goal):
 
 def run_group_script(session, message, script):
     task_id = str(uuid4())
-    run_log = SQLiteRunLog()
-    run_log.start(task_id, None, 'orchestrator')
+    try:
+        run_log = SQLiteRunLog()
+        run_log.start(task_id, None, 'orchestrator')
+    except (OSError, sqlite3.Error) as exc:
+        print('任务存储初始化失败：%s。任务未启动。' % exc, file=sys.stderr)
+        return 1
     try:
         source = script.read_text(encoding='utf-8')
         if not source.strip():
@@ -99,8 +103,8 @@ def main(argv=None):
         parser.error('--to 需要配合 --message')
     if args.script is not None and (args.message is None or args.to):
         parser.error('--script 需要配合群聊 --message')
-    load_env()
     try:
+        load_env()
         session = ChatSession(HKGAIClient())
         if args.task is not None:
             return run_task(session.client, args.task)

@@ -69,7 +69,16 @@ python3 -B -m multiagent.runlog <TASK_ID>
 
 2026-11-04 已在课程地址实测确认：`POST /v1/chat/completions`、Bearer 认证、`model/messages/stream` 请求字段，以及 `choices[0].message.content` 返回字段可以完成本项目最小文本调用。未对其他接口或 SDK 兼容性作出保证。
 
-适配器只向老师指定主机发送请求，并拒绝重定向；不调用 OpenAI 或 Anthropic 服务，也不安装其 SDK。错误信息不输出密钥或服务端原始错误正文。
+适配器仅允许课程主机及 HKGAI Studio 当前文档主机，并拒绝重定向；不调用 OpenAI 或 Anthropic 服务，也不安装其 SDK。错误信息不输出密钥或服务端原始错误正文。
+
+HKGAI Studio 当前示例使用 `https://studio-api.hkchat.app/models/v1/chat/completions`。
+仅在拿到与该服务地址配套的密钥时，才可本机设置
+`HKGAI_BASE_URL=https://studio-api.hkchat.app/models` 和
+`HKGAI_CHAT_PATH=/v1/chat/completions`；不要只换地址或只换密钥。
+诊断只显示有限白名单中的服务端错误码。401/403 表示网关拒绝凭据，此时不能据此判断模型是否存在；
+只有认证通过后收到 `model_not_found` 才能确认当前网关不提供该模型 ID。
+连接重置、HTTP 响应截断或协议错误会作为当前角色的失败结果报告，不中断另一角色的群聊请求，
+也不自动重试；若错误正文传输失败，仍保留已收到的 HTTP 状态码，不输出部分正文。
 
 ## 验证
 
@@ -85,7 +94,7 @@ python3 -m unittest discover -s tests -v
 python3 scripts/verify_live.py
 ```
 
-该脚本先与分析员私聊，再向两个角色群发，检查真实发送给适配器的消息中没有私聊标记。失败时返回非零退出码。模型回答文字可变化；以成功状态、接收范围和隔离断言为准。离线测试另验证审阅员私聊、跨轮上下文、部分失败、参数和异常处理。
+该脚本先与分析员私聊，再向两个角色群发，检查真实发送给适配器的消息中没有私聊标记。失败时返回非零退出码。模型回答文字可变化；以成功状态、接收范围和隔离校验为准。检查不会被 `python -O` 跳过。离线测试另验证审阅员私聊、跨轮上下文、部分失败、参数和异常处理。
 
 第一轮验收证据见 [PHASE1_A_ACCEPTANCE.md](docs/PHASE1_A_ACCEPTANCE.md)；第二轮 A 的验收及给 C 的交接内容统一见 [PHASE2_A_ACCEPTANCE.md](docs/PHASE2_A_ACCEPTANCE.md)；课程范围对照见 [PHASE1_A_SCOPE.md](docs/PHASE1_A_SCOPE.md)。
 
@@ -102,6 +111,7 @@ python -B -m multiagent.sandbox --script /absolute/path/to/example.py
 ```
 
 这是无需 HKGAI 的独立脚本入口。也可通过上文的群聊入口显式运行本地脚本。
+沙箱验收核对结果数量、角色、父子任务编号及成功状态；空结果不能通过，启用 `python -O` 也不会跳过这些检查。
 编排侧使用 `with ExecutionSession() as session: session.send(source, target=None)`；
 返回与聊天相同的 Turn/TaskResult，包含父子任务编号、接收范围、角色、状态及实际输出。
 运行记录通过 `ExecutionSession(run_log=SQLiteRunLog())` 接入；`python -m multiagent.sandbox`
@@ -116,7 +126,12 @@ stdout/stderr 不写入记录。
 python -m multiagent.runlog <TASK_ID>
 ```
 
-传入子任务编号时查询该子任务；报告按实际起止时间计算秒数。运行记录覆盖显式脚本任务，包括独立沙箱入口和群聊的 `--script` 模式。
+查询会按层级展开指定任务及全部后代，包括角色转派和工具执行记录，不包含其他根任务。
+传入子任务编号时只查询该子任务及其后代；报告按实际起止时间计算秒数。
+损坏记录存在循环父子关系时明确报错并返回非零退出码。
+运行记录覆盖显式脚本任务，包括独立沙箱入口和群聊的 `--script` 模式。
+脚本入口无法初始化数据库或写入根任务时，会明确提示“任务未启动”并返回非零退出码，
+不会调用模型或启动沙箱，也不会声称已保存运行记录。
 C 的离线验收记录见 [PHASE1_C_ACCEPTANCE.md](docs/PHASE1_C_ACCEPTANCE.md)。
 
 每个会话为两个角色分别创建私有 Docker volume；每次调用创建独立执行容器，
@@ -129,6 +144,8 @@ C 的离线验收记录见 [PHASE1_C_ACCEPTANCE.md](docs/PHASE1_C_ACCEPTANCE.md)
 尚无私有卷总容量配额和宿主输出流总量上限，不应开放给任意不可信公众输入。
 镜像目前使用可变标签；正式复跑应记录或固定镜像摘要。
 异常退出或主机断电可能留下 `arin-b-` 资源，应人工核对归属后清理，不批量清理其他项目。
+独立沙箱入口收到 Ctrl+C 时会尝试清理容器和私有卷，将任务记录为失败并返回退出码 130；
+读取脚本或初始化沙箱时的中断也会落盘。强制终止进程或主机断电不在此保证内。
 自然语言委派和文件工具已在第二轮④⑤接入；⑥经验保存于宿主数据库，不在临时卷内。工具批准按第三轮实现。
 
 ## 第二轮④：在角色卷内编辑和运行脚本
@@ -136,6 +153,10 @@ C 的离线验收记录见 [PHASE1_C_ACCEPTANCE.md](docs/PHASE1_C_ACCEPTANCE.md)
 可信编排器在同一个 `with ExecutionSession(run_log=log) as session` 内多次调用
 `session.call_tool(role, operation, path, content=None)`。每次必须指定一个已知角色。
 路径使用卷内相对路径。文件工具处理 UTF-8 文本；文档产物使用 .md/.txt，Python 脚本使用 .py。
+宿主与容器间的脚本输入、标准输出和标准错误也统一使用 UTF-8，避免依赖 Windows 默认编码。
+本机配置文件使用 UTF-8（可带 BOM）；已设置的环境变量仍优先于配置文件。
+配置文件编码损坏或无法读取时，聊天入口会提示修正编码或权限并返回非零退出码，
+不会继续初始化模型客户端，也不会打印配置原文。
 
 | operation | 行为 |
 | --- | --- |
@@ -144,6 +165,9 @@ C 的离线验收记录见 [PHASE1_C_ACCEPTANCE.md](docs/PHASE1_C_ACCEPTANCE.md)
 | update | 使用 content 整体替换已有文件 |
 | delete | 删除已有文件 |
 | test / run | 运行指定的 .py 文件，以进程退出状态判定成败；test 应指定可直接运行的测试脚本（assert 或 unittest.main） |
+
+自主任务的 create/update 允许空字符串及纯空白内容（例如新建空文件或清空已有文件），
+并原样传入工具；单次 content 上限为 24000 字符，非字符串内容会在执行前拒绝。
 
 例如，在角色卷里创建并运行脚本：
 
@@ -186,7 +210,7 @@ python3 -B -m multiagent --task '核对以下数据并写摘要：三个班分�
 4. 同一任务内共用 B 的 ExecutionSession，各角色仍只有自己的私有卷。子角色只收到被明确委派的目标，不自动收到父角色历史。工具输出先返回执行角色；该角色通过 evidence_ids 明确选中结果，编排器核对父子关系后传给委派者。
 5. 最终展示模型摘要及其引用的原始工具输出。模型声称完成并不代表一般性的答案正确率；正式评估仍由 C 后续实现。
 
-默认每个根任务最多 32 次模型请求（包含协商、接单和格式纠正），转派深度最多 3，禁止回派委派链中的角色。当前只有两个角色，因此子角色应直接完成接单内容。非法 JSON 最多纠正一次；结构化请求使用 stop 字段阻止生成模拟 system/tool 轮次，收到的 JSON 仍严格校验，程序只承认真实执行结果。非法行动、未知角色、伪造证据或超过预算会终止任务。工具失败反馈给模型，可在剩余预算内修改脚本后重试。API 网络／空响应失败不自动重试。最终分歧或拒绝会结束任务，第三轮⑦再加入可暂停、拒绝和恢复的人工确认。
+默认每个根任务最多 32 次模型请求（包含协商、接单和格式纠正），转派深度最多 3，禁止回派委派链中的角色。当前只有两个角色，因此子角色应直接完成接单内容。非法 JSON 最多纠正一次；重复字段（含嵌套对象）及非标准 `NaN`/`Infinity` 常量也视为格式错误，不会静默覆盖或执行。结构化请求使用 stop 字段阻止生成模拟 system/tool 轮次，收到的 JSON 仍严格校验，程序只承认真实执行结果。非法行动、未知角色、伪造证据或超过预算会终止任务。工具失败反馈给模型，可在剩余预算内修改脚本后重试。API 网络／空响应失败不自动重试。最终分歧或拒绝会结束任务，第三轮⑦再加入可暂停、拒绝和恢复的人工确认。
 
 本阶段仅操作新建的临时角色卷，关闭后清理；没有已有用户产物导入、远端推送或网络搜索。文件操作路径只接受 .py/.md/.txt；任意 Python 执行仍依赖 Docker 隔离，文件后缀约定不是独立安全边界。B 已注明的输出流总量及卷容量限制仍需后续完善。
 
