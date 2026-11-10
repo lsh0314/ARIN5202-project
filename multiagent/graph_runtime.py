@@ -454,7 +454,19 @@ class GraphRuntimeMixin:
 
 
     def _failed(self, exc):
-        turn = self._terminate('failed', '%s: %s' % (type(exc).__name__, exc))
+        detail = '%s: %s' % (type(exc).__name__, exc)
+        root = self.state['root_id']
+        record = self.log.get(root)
+        if record is not None and record.status in ('rejected', 'timed_out'):
+            # The human decision and cleanup have already taken effect. A later
+            # graph persistence failure cannot turn rejection into another outcome.
+            # The terminal authorization ledger still prevents any checkpoint replay.
+            self.event('checkpoint_error', root, 'orchestrator', error=detail)
+            text = (record.error or record.status) + '\n图检查点保存失败，已生效的人工决定保持不变：' + detail
+            turn = Turn(root, tuple(self.roles), 'task', record.status, (
+                TaskResult(root, None, 'orchestrator', ('human',), 'task', record.status, text),))
+        else:
+            turn = self._terminate('failed', detail)
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise exc
         return turn

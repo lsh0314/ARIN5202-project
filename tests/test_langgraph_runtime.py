@@ -200,5 +200,33 @@ class GraphRuntimeTests(unittest.TestCase):
                 self.assertEqual(self.log.get(result.task_id).status, 'failed')
 
 
+    def test_decision_remains_terminal_when_final_checkpoint_fails(self):
+        from datetime import datetime, timedelta, timezone
+        original = SqliteSaver.put
+        def broken(saver, config, checkpoint, *args, **kwargs):
+            terminal = checkpoint['channel_values'].get('snapshot', {}).get('result', {})
+            if terminal.get('status') in ('rejected', 'timed_out'):
+                raise OSError('terminal graph checkpoint unavailable')
+            return original(saver, config, checkpoint, *args, **kwargs)
+        for decision, expected in (('reject', 'rejected'), ('timeout', 'timed_out')):
+            with self.subTest(decision=decision):
+                self.log.clock = lambda: datetime.now(timezone.utc)
+                _, paused, row = self.pause([{'action': 'critical', 'operation': 'overwrite',
+                                             'target': 'allowed.txt', 'content': 'new'}])
+                if decision == 'timeout':
+                    self.log.clock = lambda: datetime.now(timezone.utc) + timedelta(seconds=301)
+                runner = self.runner([])
+                with patch.object(SqliteSaver, 'put', broken):
+                    result = runner.resume(row['request_id'], decision)
+                self.assertEqual(result.status, expected, result.results)
+                self.assertEqual(self.log.get(paused.task_id).status, expected)
+                self.assertEqual(runner.store.get(row['request_id'])['status'], expected)
+                self.assertEqual(self.artifact.writes, 0)
+                self.assertEqual(runner.store.pending(), [])
+                self.assertIn('checkpoint', result.results[0].content)
+                with self.assertRaises(HumanStateError):
+                    self.runner([]).resume(row['request_id'], 'approve')
+
+
 if __name__ == '__main__':
     unittest.main()
