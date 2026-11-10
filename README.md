@@ -10,6 +10,10 @@
 原课程API与模型的完整在线验收退出码0：三段经验、数据题、文本题及最终检查通过，人工复核完成。
 摘要相邻分句误判与文本结尾过度归纳已修复。任务编号和保留的失败证据见 [A 最新验收记录](docs/PHASE2_A_ACCEPTANCE.md#2026-11-10-摘要分句与文本依据修复完整复验通过)。
 
+当前编排已迁移到 LangGraph，原来的角色隔离、私有经验、批准权限和步数预算继续保留。
+团队下一步是 B 的搜索/真实推送与 C 的批量评估；请先读[当前交接安排](docs/PROJECT_PLAN_SEQUENTIAL_CN.md#2026-11-11-重构后的接力安排)
+和[第三轮 A 验收及接口](docs/PHASE3_A_ACCEPTANCE.md)。切换时新建任务数据库，旧引擎待处理请求不能直接恢复为图检查点。
+
 ## 组员首次配置（macOS / Windows / Linux）
 
 先安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)；本次验证的 uv 版本为0.13.7。
@@ -459,12 +463,12 @@ Windows组员可先按上面的通用命令执行，Docker验收需本人启动L
 Python 3.14.7，课程 API 和模型不变。没有接入 LangSmith 云服务或其他模型供应商。
 完整依赖清单由 `uv.lock` 管理；与原版相比，框架引入了更多间接依赖。
 
-**独立试用必须选择新数据库**，不要让两个分支同时修改同一个数据库。旧版本已暂停的请求
+**从旧引擎切换必须选择新数据库**，不要让两个分支同时修改同一个数据库。旧版本已暂停的请求
 不会自动迁移：本分支在认领或加载工作卷前明确拒绝旧格式，应回原分支完成或拒绝这些请求。
 原版数据库与原有证据留在原目录，不复制、不改写。
 
 ```sh
-# macOS / Linux，先进入重构 worktree
+# macOS / Linux，先进入项目目录
 export ARIN5202_RUN_DB="$PWD/evidence/langgraph-local/runs.sqlite3"
 uv sync --locked
 uv run --locked python -m multiagent --task "你的目标"
