@@ -145,4 +145,6 @@ def main():
 
 
 if __name__ == '__main__':
+    from multiagent.runtime import configure_utf8_stdio
+    configure_utf8_stdio()
     main()

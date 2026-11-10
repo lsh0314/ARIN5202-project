@@ -1,0 +1,271 @@
+# 第三轮 A：澄清、批准与持久恢复验收
+
+## 要求与范围
+
+对应英文要求 §2.1 HITL 和顺序计划⑦。用户于2026-11-10追加确认：CLI退出/重启后也能
+恢复待答或待批请求。默认等待5分钟、可配置。A提供机制与B接口，搜索、检索及真实GitHub
+推送仍属于⑧，第三轮整体联合验收尚未完成。
+
+开始第三轮前已完整复验第二轮：`evidence/phase2_before_phase3_2026-11-10.n5rl8R`，
+原课程 `api1.hkgai.net`、`t2_hkgai-v3_fp8_1m_e7`、真实Docker，退出码0；三段经验链路、
+数据题与文本题通过，人工复核通过。此前三次失败均保留，详见 `PHASE2_A_ACCEPTANCE.md`。
+
+## 实现
+
+- `HumanOrchestrator`复用第二轮协商、行动校验、纠错、工具和独立经验。显式角色栈保存
+  父子关系、各自上下文、证据、预算和文件状态。不会重跑已完成的工具或重新协商负责人。
+- `HumanStore`在同一SQLite事务内保存人工请求、检查点和waiting状态；恢复先原子领取。
+  请求绑定根任务、角色任务、角色、类型、目标、完整内容与前置状态。模型文本不能批准。
+- 批准在外部执行前原子消费。两个进程竞争恢复仅一个能成功；重复请求不执行。
+  前置状态变化必须重新展示、重新批准。拒绝/过期终止整条活动任务链。
+- 私有Docker卷等待期间保留；恢复核对原卷存在，缺失时失败，不偷偷创建空工作区。
+  子角色的人工答复只进入该角色上下文，向父角色仅交付其主动选择的结果与证据。
+- 旧SQLite结构自动迁移，保留任务树、经验来源外键及原始开始时间；总耗时包含等待。
+  新状态为 `waiting`、`rejected`、`timed_out`。waiting不是成功，也不是终止失败。
+- CLI增加查询/答复/批准/拒绝命令；退出码0成功、2等待、1失败/拒绝/超时。
+  轨迹保存失败仍显示任务结果。公开待处理列表不输出角色检查点或私有经验。
+
+## 验证记录（2026-11-10）
+
+| 检查 | 结果与证据 |
+| --- | --- |
+| 全部离线测试 | 164项通过；普通与 `-O` 模式均通过。日志在 `evidence/phase3_a_controlled_2026-11-10_02/offline*.log` |
+| 第二轮受控Docker回归 | PASS；`evidence/phase3_a_phase2_regression_2026-11-10_01`；日志 `phase3_a_controlled_2026-11-10_02/phase2.log` |
+| 独立进程与真实Docker恢复 | PASS；`scripts/verify_human.py` 输出 `evidence/phase3_a_controlled_2026-11-10_02` |
+| 受控真实文件关键操作 | 批准前不写；拒绝后保持原文；批准后写一次；再次恢复拒绝且写入次数不变。见同目录 `approve/`、`reject/` |
+| 原课程在线澄清和重启恢复 | 首进程退出2（waiting），新进程答复后退出0；`evidence/phase3_a_live_2026-11-10_01` |
+
+新增回归包括：任务编号与剩余预算保留、子任务等待恢复、私有答复边界、绑定内容篡改、
+错误角色、答复不能冒充批准、并发领取、消费后中断不能重试、目标前置状态变更、拒绝、
+超时、旧库迁移、等待计时和工作卷缺失。
+
+在线根任务：`28fff906-8c3f-4e63-9ee4-b84e0bbae835`。
+澄清请求：`95bb1584-7845-445d-ad3b-7af1229d52e5`。
+负责人任务：`d6d7467b-c114-47a8-9f0c-42259c3a3541`。
+审阅员任务：`62513392-de3a-495b-ac38-860616e763a8`。
+
+模型主动询问三个班人数和平均口径，验收答复A=12、B=18、C=15、算术平均保留两位。
+恢复后负责人实际测试，审阅员另行独立测试并run，最终45/15.00与实际输出一致。
+审阅员输出中的126是故意把18替换为99的反例断言检查，已捕获预期失败并恢复原输入，
+不是最终人数。两角色成功test产生各自经验，run不被当成tested来源。
+轨迹：`evidence/phase3_a_live_2026-11-10_01/traces/28fff906-8c3f-4e63-9ee4-b84e0bbae835.md`。
+
+## 给 B 的接入约定
+
+构造 `HumanOrchestrator(..., adapters={'操作名': adapter})`，启动和恢复时注册同一可信实现。
+模型只能从注册表选择名称；不得从模型输入加载Python回调或宿主路径。
+
+1. `adapter.prepare(role, target, content, execution)`：只读，返回JSON可序列化的准确预览及
+   前置状态，如目标分支、期望旧提交、拟提交完整内容。此步骤不得执行推送或写入。
+2. `adapter.execute(role, target, content, prepared, execution)`：仅由gateway调用。
+   必须在真实副作用边界原子核对前置状态，例如Git远端期望ref；A的先读后比较不能代替
+   外部原子比较。返回实际结果，不得仅返回计划或伪造成功。
+3. 外部凭据和已有用户产物不得挂载到角色可自由执行Python的工作区；否则会绕过批准。
+4. 模型行动格式为 `action=critical`、`operation`、`target`、`content`；没有内容时为null。
+   新内容或前置状态必须新批准。搜索若不需要关键操作批准，应另接只读接口并保存来源。
+
+受控验收的 `FixtureArtifact` 仅用于测试目录内的宿主文件，通过锁和前置哈希验证实际写入；
+它不是可泛化到任意用户文件的生产适配器。真实GitHub推送仍需B实现并进行第三轮联合验收。
+
+## 给 C 的状态与可靠性边界
+
+- 继续递归读取任务树，区分角色任务与工具任务；批准操作会生成真实工具子记录。
+- waiting为未完成，不应计为正确答案；结束后的succeeded也仍需验收正确性。
+- 根开始时间不随恢复重置；总时间包括人工等待。过期时间存在请求表中。
+- 没有后台守护进程：程序关闭时不会立即回收Docker卷。期限已过的批准不能执行；
+  下次 `--pending`、答复或拒绝时终止任务并清理。记录的结束时间是处理过期的时刻。
+- 保证在明确人工等待点跨进程恢复。执行中崩溃不是可自动重试的检查点；特别是批准消费后
+  到外部副作用结果落库之间崩溃，结果可能未知，重复请求一律拒绝，需要人工核对外部状态。
+  这是至多一次执行保证，不声称跨系统事务或任意指令位置的精确一次恢复。
+- 数据库、检查点和完整轨迹属于可信宿主私有证据，不应整体发送给其他角色或公开上传。
+
+当前已验证A范围；B真实外部工具、C评估汇总与第三轮整体联合验收待后续完成。
+
+## 2026-11-10 代码审计修复与复验
+
+基线为 `3137f4e` 加未提交的第三轮A实现；保留原有改动与全部旧证据。本次未提交、未推送。
+先补回归再修复：`evidence/phase3_a_audit_2026-11-10_01/before_fix.log` 中25项测试有9个失败断言
+（包含缺卷三个子用例），覆盖以下五项发现。最终共新增10项测试，人工恢复测试由16项增至26项。
+
+### 逐项修复
+
+1. **批准内容的JSON类型和值。** `CriticalGateway.execute()`、`resume()`统一比较
+   `canonical(...)`。`false`变为`0`时旧批准零执行，同一任务产生新请求；仅JSON表示相同的
+   元组/列表不再因SQLite往返而反复批准。任务、角色、目标与完整内容的原绑定校验保留。
+2. **执行前变化重新批准。** gateway第二次检查在消费批准之前发现变化时，用专用
+   `ApprovalPreviewChanged`携带新预览。只有请求仍为claimed（尚未消费）才废弃旧批准并
+   在同一根任务等待新批准；不重置步数。外部执行后的异常即使类型相同也不能触发重试。
+   结果可能未知时仍终止并拒绝重复恢复。适配器仍必须在真实副作用边界做原子前置检查；
+   此异常是gateway执行前的信号，不是适配器可用来撤销已消费批准的接口。
+3. **暂停提交一致性。** `HumanStore.pause()`返回本次已写入的数据，不再在提交后调用
+   `get()`。注入该回读失败后仍返回waiting，根任务与请求一致，工作区保留且可恢复。
+4. **缺卷终止。** 终止与恢复使用不同路径：拒绝/超时直接校验检查点内卷归属并幂等清理
+   剩余卷，保留rejected/timed_out；答复/批准仍严格要求全部原卷存在，缺失则失败并清理，
+   不重建卷、不执行关键操作。真正的清理错误单独记录并报告，不被解释为人类同意。
+5. **显式失败经验。** 角色返回fail时先完成该角色失败记录，再复用原有失败经验保存逻辑。
+   教训绑定原角色与真实任务；后续同角色可检索，另一角色不可读取。普通澄清waiting不记为失败教训。
+
+### 最终复验结果
+
+证据总目录：`evidence/phase3_a_audit_2026-11-10_01/`。
+
+| 检查 | 最终结果 | 证据 |
+| --- | --- | --- |
+| Python 3.14.7全量离线 | 174项全部通过，退出0 | `offline.log` |
+| `test_human.py`优化模式 | 26项全部通过，退出0 | `human_optimized.log` |
+| 真实Docker跨进程验收 | PASS，退出0 | `docker_human.log`、`docker_human/` |
+| 第二轮受控联合验收 | PASS，退出0 | `phase2.log`、`phase2/` |
+| 原课程在线CLI澄清/退出/恢复 | 等待退出2，恢复退出0，人工复核通过 | `live/start.log`、`live/resume.log`及对应`.exit` |
+| Python 3.9.6全量离线 | 174项中172通过，2项既有错误，退出1 | `python39.log` |
+
+Docker验收新增 `missing-reject`、`missing-timeout`、`missing-approve`：每次仅删除该验收任务的
+一个卷，再启动独立进程处理请求；核对终态、原文件未修改、写入次数为零、两个任务卷均已移除。
+先前批准、拒绝和重复恢复的检查继续通过。所有操作仅针对新建验收目录和本任务卷。
+
+在线配置固定为 `https://api1.hkgai.net`、`t2_hkgai-v3_fp8_1m_e7`、真实Docker，使用新SQLite。
+
+- 根任务：`b7602dae-5824-4690-b4aa-eaa9998ab7aa`；首次与恢复后编号一致，最终succeeded。
+- 澄清请求：`a9bf84c8-19c7-4b4a-8dd6-b337214055e8`，最终completed。
+- 模型主动询问人数、平均口径与边界测试要求；答复12、18、15及对应口径后，两个角色实际运行
+  得到 `total=45`、`average=15.00`。断言覆盖合计、平均、全零与输入个数不为3；真实test均成功。
+- analyst的tested来源：`05807088-007b-43ad-ad63-f33c1be24cd7`；reviewer的tested来源：
+  `d8ee5ebc-5d82-4662-989a-92dbc38d0d3a`。独立reviewer的run证据：
+  `e5a57e9a-04cc-4bac-b55c-6ddf1899af32`。run未冒充tested经验。
+- 轨迹：`live/traces/b7602dae-5824-4690-b4aa-eaa9998ab7aa.md`。
+
+**Python 3.9已知错误单列。** 两项为
+`test_errors_never_expose_response_body_or_key`、
+`test_structured_schema_is_sent_without_silent_downgrade`；均在HTTPError读取测试路径出现
+`KeyError: 'file'`。本次另将`3137f4e`的源文件只读导出到临时目录，Python3.9下15项HKGAI测试
+再次复现完全相同的两项错误（`python39_baseline.log`）。相关HKGAI源码及测试本次未修改。
+因此不宣称Python3.9全量通过，也不把既有问题归为本次第三轮回归。
+
+批准权限、角色隔离、原32步默认预算与至多一次执行保证保留。真实GitHub推送仍待第三轮B接入；
+上述通过结果只覆盖A和指定回归，不代表第三轮B/C整体联合验收完成。
+
+## 2026-11-10 第二次复审：挂载竞态与轨迹倒退
+
+原始复审失败证据 `evidence/phase3_a_reaudit.VH4wR9/restore_race.log` 原样保留。
+本次新证据目录为 `evidence/phase3_a_reaudit_fix_2026-11-10_01/`，未提交或推送。
+
+### 恢复检查后的实际挂载边界
+
+先新增真实Docker复现：恢复检查已返回成功后删除analyst卷，再让角色读取先前的kept.txt。
+修复前根任务 `e5636ca4-1385-448e-b1d5-9679328a7c25` 仍succeeded（`race_before.log`及
+`race_before/deleted/trace.md`），复现了审计中的误报。
+
+每个角色卷现在在初始化时创建独立随机子目录，将该目录身份写入检查点。角色只挂载该目录到
+`/workspace`，没有卷根目录的写入权限。恢复后的每次工具启动都使用保存的`volume-subpath`；
+Docker在实际挂载时解析该路径，路径缺失会在Python启动前失败，而不是依赖提前inspect的时间窗口。
+同名空卷或普通替代卷没有原随机目录，不能成为可执行工作区。
+[Docker官方挂载语义](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)
+要求子目录预先存在；程序不在恢复或工具启动时补建该目录，也不降级为整卷挂载。
+
+本机真实Docker对缺子目录返回127。初次修复仅将125视为基础设施错误，仍允许模型继续finish；
+该中间失败保留在`race_after.log`。最终将Docker的125/126/127启动错误作为基础设施故障抛出，
+终止角色及根任务，清理容器和本任务卷；不会把它作为模型可忽略的普通工具失败。
+角色脚本主动使用这些保留退出码也会安全终止任务，不尝试继续。
+
+最终真实Docker结果：
+
+- 正常暂停/重启仍读取`preserved`，原根任务 `89daddc8-a30b-4423-a1fb-3c30a511a504` 成功；
+  `docker_human/start.log`、`resume.log`及轨迹。
+- 恢复检查后丢卷：根任务 `7fdacaff-aafa-4db6-ae1e-3db2aaea7e96` 按预期failed，
+  `docker_human/race-deleted/trace.md`含挂载基础设施错误，没有read工具交付或finished事件。
+- 恢复检查后同名卷替换：根任务 `32b569db-35aa-44c7-89ad-a59b59526e45` 按预期failed，
+  见`docker_human/race-replaced/`。两条路径均核对本任务卷清理完成。
+
+这里的目录身份用于可信宿主上的意外丢卷/替换防护，不声称防御能读取检查点并复制整个卷的
+Docker管理员。无随机挂载身份的旧版待处理检查点不能安全继续答复/批准，将失败关闭；
+仍可拒绝/超时清理。新检查点正常跨进程恢复。Docker必须支持volume-subpath，不支持则不执行。
+
+### 旧等待快照不得覆盖完成轨迹
+
+`tests/test_reaudit.py`强制启动流程停在waiting轨迹保存前，另一个`run_task()`先写完成轨迹，
+最后放行旧流程。修复前断言失败（`trace_before.log`）；修复后最终Markdown保留
+`human_response`和`finished`，数据库仍为succeeded（`trace_after.log`及全量回归）。
+
+`save_trace()`对每个目标文件持有独立文件锁，在锁内比较已保存事件进度，只允许更长的累积历史
+前进；旧/相同长度快照跳过，不覆盖。锁覆盖检查到写入的全过程，临时文件完成写入与fsync后
+才原子替换。旧无版本头轨迹按事件标题计数兼容读取。检查点恢复会继承历史并追加事件，因此
+等待快照的版本小于恢复后的完成版本。原路径始终表示最新已保存轨迹，无需手工猜测多个版本。
+`run_task()`原有的保存异常处理保持不变，保存失败仍显示任务结果；相关既有回归继续通过。
+
+### 指定回归
+
+| 检查 | 结果 | 本次证据 |
+| --- | --- | --- |
+| Python3.14全量离线 | 176项通过 | `offline.log` |
+| `test_human.py`优化模式 | 26项通过 | `human_optimized.log` |
+| 真实Docker跨进程、批准、缺卷与挂载竞态 | PASS | `docker_human.log`、`docker_human/` |
+| 第二轮受控联合验收 | PASS | `phase2.log`、`phase2/` |
+| Python3.9.6全量离线 | 174项通过，2项既有HKGAI错误 | `python39.log` |
+
+Python3.9错误仍为上一轮记录的两项`HTTPError`读取测试`KeyError: 'file'`，不是新增失败。
+批准绑定、消费后防重放、角色私有经验、角色隔离及默认32步预算均保留。真实GitHub推送仍留给B。
+
+### 在线复验：首轮失败记录
+
+全新`live/runs.sqlite3`使用原课程`api1.hkgai.net`、`t2_hkgai-v3_fp8_1m_e7`和真实Docker。
+根任务`0b732885-8679-4bf9-916b-032c42afa3a2`首次澄清后退出2，新进程回答后退出1：
+模型反复返回`content_note`等额外字段、重复修改或创建脚本，最终耗尽原32步预算，没有最终交付。
+实际已经执行的工具均成功，analyst实际test输出45/15.00；不是挂载失败，但这轮在线验收未通过。
+日志与轨迹保留在`live/`。未调整协议、提示、输入、模型或预算；随后另建`live_retry/`进行同配置重试。
+
+### 同配置在线重试完成
+
+`live_retry/runs.sqlite3`为另一全新数据库，代码、输入、模型、API和32步预算与首轮相同。
+首次CLI退出2，新进程答复后退出0；模型共使用15次响应，未增加预算或放宽协议。
+
+- 根任务始终为`6d90cdb1-da18-4591-bfe7-16829324bedc`，最终succeeded。
+- 请求`538df0e3-e512-4fd9-b53d-864003af6fcb`最终completed。
+- analyst与reviewer分别真实run，输出均为`total=45`、`average=15.00`。
+- analyst真实test含三个班、非负整数、总数45、平均15.00和格式断言，成功并保存tested经验，
+  来源为`6cb098a0-a5e3-41da-b060-fd2c8dc64f3d`。reviewer的run虽包含断言，未冒充test经验。
+- reviewer真实run交付编号`9b14c16d-bd9e-4ae6-9f18-638f2806dfba`出现在最终证据中。
+- 最终Markdown保留human_response、子角色交付和finished事件：
+  `live_retry/traces/6d90cdb1-da18-4591-bfe7-16829324bedc.md`。
+
+本次结论：两个P2回归、指定离线/受控Docker检查和在线重试通过；首轮在线预算耗尽仍是一次真实
+未通过记录，不能据重试成功宣称模型每次均能完成。Python3.9两项既有错误仍未修复。
+
+## 2026-11-10 uv统一环境与Windows兼容处理
+
+按用户确认，宿主只支持并常规验证CPython3.14.7，不再重复测试Python3.9。
+此前3.9结果保留为历史证据，不属于新的支持范围或验收门槛。
+
+- 新增`.python-version`与`pyproject.toml`，精确限定3.14.7，并只使用uv管理的解释器；
+  项目`.venv`已重建，不再依赖Miniforge或Apple开发工具的Python。系统Python未卸载或修改。
+- `uv.lock`锁定跨平台依赖`filelock==3.32.7`及下载哈希。正式轨迹保存和可信产物验收都使用
+  `FileLock`，移除直接`fcntl`导入；保留写入锁范围、单调事件进度和原子替换语义。
+- CLI、日志查询、沙箱入口和验收脚本输出显式UTF-8；宿主轨迹文件读写与子进程捕获显式UTF-8。
+  Docker内部仍是`python:3.12-slim`，没有引入给智能体的额外宿主权限或第三方依赖。
+- 新增4项环境回归：版本声明/锁文件/实际解释器一致、独立进程互斥、持锁进程退出后释放锁、
+  ASCII输出环境下CLI仍可正确输出中文。锁测试使用真实子进程及带空格和中文的路径。
+- README统一为`uv sync --locked`、`uv run --locked python ...`，提供macOS与PowerShell安装、
+  `.env`、Docker Linux containers、数据库路径及常规验收步骤。
+- 准备`.github/workflows/tests.yml`：macOS、Windows、Linux均使用3.14.7，仅跑离线和优化回归，
+  不调用课程API、不使用密钥。按用户要求未提交或推送，故该CI流程尚未执行。
+
+本机实测：uv0.13.7，uv管理的CPython3.14.7（macOS arm64），filelock3.32.7。
+证据目录：`evidence/uv_python3147_2026-11-10_01/`。
+
+| 检查 | 结果 | 证据 |
+| --- | --- | --- |
+| uv锁文件一致性 | `uv lock --check`通过 | `environment.json`及仓库`uv.lock` |
+| 全量离线 | 180项通过 | `offline.log` |
+| 人工恢复优化模式 | 26项通过 | `human_optimized.log` |
+| 轨迹/挂载故障优化模式 | 2项通过 | `trace_optimized.log` |
+| 真实Docker跨进程、批准、部分丢卷与挂载竞态 | PASS | `docker_human.log`、`docker_human/` |
+| 第二轮受控联合验收 | PASS | `phase2.log`、`phase2/` |
+| 原课程API真实私聊与群聊 | PASS，退出0 | `live_chat.log`、`live_chat.exit` |
+
+API仍为`https://api1.hkgai.net`、模型仍为`t2_hkgai-v3_fp8_1m_e7`。
+私聊任务`a0a911a4-6e59-4d6b-a08d-404ede17868c`，群聊任务
+`60188bcf-6299-4555-9c5d-b6f2e0480e3b`。本次只做真实连接/私聊群聊检查，
+没有重新运行第二轮完整在线题集，不替代之前保存的完整验收记录。
+
+**尚未实测的范围：** 当前只有Mac执行环境，Windows原生与Linux宿主CI尚未运行；
+已移除已知平台专用入口并准备同版本测试，但不能把Mac测试通过写成Windows原生通过。
+uv目录已确认提供Windows x86_64、arm64等3.14.7下载（`python_platforms.log`）。
+待允许推送后由CI执行，或由Windows组员按README先在本机验证；Docker验收仍需启动Linux containers。

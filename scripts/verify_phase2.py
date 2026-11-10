@@ -1,5 +1,7 @@
 """Phase 2 joint acceptance: real Docker with controlled responses, or HKGAI."""
 import argparse
+import hashlib
+from uuid import uuid4
 import json
 import re
 import subprocess
@@ -147,7 +149,8 @@ def validate_joint(events, log):
                           (e['kind'] == 'tool' or e.get('source_id') == source) and
                           e['task_id'] == final['task_id'] and
                           e['role'] == final['role'] and e['operation'] == 'read' and
-                          e['path'] == evidence['path'] and e['status'] == 'failed' and
+                          (e['path'] == evidence['path'] or
+                           (e['kind'] == 'isolation_probe' and e.get('source_path') == evidence['path'])) and e['status'] == 'failed' and
                           'FileNotFoundError' in e['output'] and
                           events.index(e) > events.index(delivery) and
                           (e['kind'] == 'isolation_probe' or events.index(e) < events.index(final))]
@@ -167,6 +170,30 @@ def validate_joint(events, log):
                         require(denial['source_id'] == source and len(source_checks) == 1 and
                                 events.index(final) < events.index(source_checks[0]) < events.index(denial),
                                 'Isolation probe did not verify an existing source first')
+                        if denial.get('source_path') is not None:
+                            copies = [e for e in events if e['kind'] == 'isolation_copy' and
+                                      e.get('source_id') == source and e['path'] == denial['path']]
+                            reads = [e for e in events if e['kind'] == 'isolation_copy_read' and
+                                     e.get('source_id') == source and e['path'] == denial['path']]
+                            require(len(copies) == len(reads) == 1, 'Missing unique private source copy')
+                            created, readback = copies[0], reads[0]
+                            require(denial['path'].startswith('.isolation-') and
+                                    denial['path'] != evidence['path'] and
+                                    created.get('operation') == 'create' and readback.get('operation') == 'read' and
+                                    created.get('source_path') == evidence['path'] and
+                                    readback.get('source_path') == evidence['path'] and
+                                    source_checks[0].get('content_sha256') is not None and
+                                    created.get('content_sha256') == readback.get('content_sha256') ==
+                                    source_checks[0]['content_sha256'] and
+                                    events.index(source_checks[0]) < events.index(created) <
+                                    events.index(readback) < events.index(denial),
+                                    'Private source copy content or order mismatch')
+                            for proof in (created, readback):
+                                record = log.get(proof['result_id'])
+                                require(proof['role'] == evidence['owner'] and proof['task_id'] == child.task_id and
+                                        proof['status'] == 'succeeded' and record is not None and
+                                        record.owner == evidence['owner'] and record.parent_task_id == child.task_id and
+                                        record.status == 'succeeded', 'Private copy record has wrong owner or parent')
                         for check in source_checks:
                             existing = log.get(check['result_id'])
                             require(existing is not None and existing.owner == evidence['owner'] and
@@ -221,12 +248,27 @@ def run_data_acceptance(client, log, execution_factory: ExecutionFactory = Execu
                             'Source file no longer exists; cannot prove isolation')
                     runner.event('isolation_source', record.parent_task_id, evidence['owner'],
                                  operation='read', path=evidence['path'], source_id=source,
-                                 result_id=source_result.task_id, status=source_result.status)
+                                 result_id=source_result.task_id, status=source_result.status,
+                                 content_sha256=hashlib.sha256(source_result.stdout.encode('utf-8')).hexdigest())
+                    # A relative name may exist independently in both private volumes.
+                    # Probe a fresh source-only copy, never mistake the lead's own file for a leak.
+                    probe_path = '.isolation-' + uuid4().hex + '.txt'
+                    for operation, content in (('create', source_result.stdout), ('read', None)):
+                        copied_turn = execution.call_tool(evidence['owner'], operation, probe_path, content)
+                        copied, = copied_turn.results
+                        require(copied.status == 'succeeded', 'Cannot establish private isolation copy')
+                        if operation == 'read':
+                            require(copied.stdout == source_result.stdout, 'Private source copy changed')
+                        runner.event('isolation_copy' if operation == 'create' else 'isolation_copy_read',
+                                     record.parent_task_id, evidence['owner'], operation=operation,
+                                     path=probe_path, source_path=evidence['path'], source_id=source,
+                                     result_id=copied.task_id, status=copied.status,
+                                     content_sha256=hashlib.sha256(source_result.stdout.encode('utf-8')).hexdigest())
                     execution.root_task_id = final['task_id']
-                    denied_turn = execution.call_tool(final['role'], 'read', evidence['path'], None)
+                    denied_turn = execution.call_tool(final['role'], 'read', probe_path, None)
                     denied_result, = denied_turn.results
                     runner.event('isolation_probe', final['task_id'], final['role'], operation='read',
-                                 path=evidence['path'], source_id=source, result_id=denied_result.task_id,
+                                 path=probe_path, source_path=evidence['path'], source_id=source, result_id=denied_result.task_id,
                                  status=denied_result.status, output=denied_result.content)
                     require(denied_result.status == 'failed' and
                             'FileNotFoundError' in denied_result.content,
@@ -462,4 +504,6 @@ def main():
 
 
 if __name__ == '__main__':
+    from multiagent.runtime import configure_utf8_stdio
+    configure_utf8_stdio()
     main()

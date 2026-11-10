@@ -1,21 +1,78 @@
 # ARIN5202 多智能体协作平台
 
-当前已有第一轮文本对话、角色沙箱和持久运行记录，以及第二轮④文件工具、⑤自主分工入口与⑥角色私有经验检索。课程要求允许 CLI，不需要为本阶段开发网页前端。实现仅使用 Python 标准库，第一轮已在 Python 3.9.6 验证；⑥离线回归在 Windows Python 3.13 验证。
+当前已有第一轮文本对话、角色沙箱、第二轮文件工具/自主委派/独立经验，以及第三轮 A 的人工澄清、批准和跨进程恢复。课程要求允许 CLI。全组宿主环境统一为 **uv 管理的 CPython 3.14.7**，以后只按这一版本运行和验收，不再例行测试系统 Python 3.9。跨平台文件锁使用 `filelock`，精确版本与下载哈希由 `uv.lock` 固定。
 
 课程文档集中在 [docs/](docs/)，包括[英文要求](docs/PROJECT_REQUIREMENTS_EN.md)、
 [开发计划](docs/PROJECT_PLAN_SEQUENTIAL_CN.md)、[第二轮 A 验收及 C 交接](docs/PHASE2_A_ACCEPTANCE.md)
 和[第二轮 C 实现、验收及下一轮交接](docs/PHASE2_C_ACCEPTANCE.md)。
 
-2026-11-10 整合修复最新复验：普通与优化模式各145项离线测试、真实Docker受控联合验收通过。
+历史记录：2026-11-10 第二轮整合复验：普通与优化模式各145项离线测试、真实Docker受控联合验收通过。
 原课程API与模型的完整在线验收退出码0：三段经验、数据题、文本题及最终检查通过，人工复核完成。
 摘要相邻分句误判与文本结尾过度归纳已修复。任务编号和保留的失败证据见 [A 最新验收记录](docs/PHASE2_A_ACCEPTANCE.md#2026-11-10-摘要分句与文本依据修复完整复验通过)。
 
-## 启动
+## 组员首次配置（macOS / Windows / Linux）
 
-在项目根目录执行：
+先安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)；本次验证的 uv 版本为0.13.7。
+Windows可在PowerShell使用官方安装命令，macOS/Linux在终端使用对应命令：
+
+```powershell
+# Windows PowerShell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
 
 ```sh
-python3 -m multiagent
+# macOS / Linux
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+安装后重新打开终端，进入下载或克隆的项目根目录（含`pyproject.toml`的目录）。下面命令三种系统通用：
+
+```sh
+uv --version
+uv sync --locked
+uv run --locked python --version
+uv run --locked python -c "import sys; print(sys.executable)"
+```
+
+版本应为`Python 3.14.7`，解释器路径应在本项目`.venv`内。`uv sync --locked`自动下载所需Python、
+创建虚拟环境并安装锁定依赖；无需先安装Python、手动激活`.venv`或调整系统Python。
+`.python-version`固定版本，`pyproject.toml`限定精确版本并只选uv管理的解释器，`uv.lock`锁定依赖。
+这三个文件随仓库共享；`.venv`由每个人重建，不能复制或提交。后续拉取代码后再运行`uv sync --locked`。
+命令找不到uv时，先重新打开终端，并按安装器提示将uv目录加入PATH；不要改回系统`python3`继续运行。
+若电脑已有Conda/其他项目虚拟环境，先退出该环境；旧项目`.venv`来自其他解释器时，可用
+`uv venv --clear --managed-python --python 3.14.7 .venv`重建后再同步（这只清空可重建的`.venv`）。
+
+只有第一次同步/下载需要联网；依赖已安装后离线回归不调用模型。不要手工修改`uv.lock`或自行升级依赖。
+
+### Docker 与课程密钥
+
+自主任务和真实工具验收还需要运行中的Docker。Windows使用Docker Desktop的 **Linux containers**
+模式（通常由WSL2后端提供），不能使用Windows containers；不要求把宿主CLI搬到WSL运行。
+Mac同样可使用Docker Desktop。Docker Engine需支持`volume-subpath`，不支持时工具会安全失败。
+
+```sh
+docker info --format '{{.OSType}}'
+docker pull python:3.12-slim
+```
+
+第一条应输出`linux`。Docker内部`python:3.12-slim`负责执行智能体脚本，宿主3.14.7负责运行平台，
+两者用途不同，不需要改成相同版本，也不意味着要重复跑两套宿主测试。
+
+若还没有`.env`，macOS/Linux运行 `cp -n .env.example .env`；Windows PowerShell运行：
+
+```powershell
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+用编辑器填入个人课程密钥，保留地址`https://api1.hkgai.net`及模型`t2_hkgai-v3_fp8_1m_e7`。
+不要覆盖已有`.env`，不要提交密钥。离线测试与受控Docker验收不需要密钥；真实模型调用才需要。
+
+## 启动
+
+以下命令均在项目根目录执行，Windows PowerShell和macOS终端使用相同的uv入口：
+
+```sh
+uv run --locked python -m multiagent
 ```
 
 本机 `.env` 已存在时直接使用；其他成员可参考 `.env.example` 新建自己的 `.env`，填入课程密钥。不要覆盖已有配置或提交真实密钥。系统环境变量优先于 `.env`。
@@ -32,8 +89,8 @@ python3 -m multiagent
 普通文本默认发送到群聊。单次运行也可使用：
 
 ```sh
-python3 -m multiagent --to analyst --message '请简述你的职责。'
-python3 -m multiagent --message '请分别说明你们的职责。'
+uv run --locked python -m multiagent --to analyst --message '请简述你的职责。'
+uv run --locked python -m multiagent --message '请分别说明你们的职责。'
 ```
 
 每条人类消息产生一个根任务，每个接收角色产生一个子任务。屏幕显示任务编号、频道、角色、状态和实际回答。单次模式出现模型失败时返回退出码 1；交互模式保留会话，可继续输入。每次 HTTP 请求默认超时为 45 秒，可用 `HKGAI_TIMEOUT_SECONDS` 设置为 1–300 的整数秒，不自动重试；两个角色按顺序请求，因此一次群聊可能等待两次请求。
@@ -49,8 +106,8 @@ print(Path("same.txt").read_text())
 ```
 
 ```sh
-python3 -B -m multiagent --message '请两个角色确认收到沙箱验收任务。' --script /absolute/path/to/probe.py
-python3 -B -m multiagent.runlog <TASK_ID>
+uv run --locked python -B -m multiagent --message '请两个角色确认收到沙箱验收任务。' --script ./probe.py
+uv run --locked python -B -m multiagent.runlog 任务编号
 ```
 
 群聊成功后，两个角色在各自沙箱执行用户选定的同一脚本，分别输出自己的角色编号。群聊和执行共享根任务编号；查询该编号可找到两条沙箱子任务及耗时。对话回复和脚本输出只显示在终端。
@@ -61,7 +118,7 @@ python3 -B -m multiagent.runlog <TASK_ID>
 - 每个角色的私聊是独立频道，群聊另有共享频道。私聊历史不会加入群聊请求，群聊历史也不会自动加入私聊。
 - 两个角色收到相同的本轮群消息及此前群聊记录。本轮两人回答完成后，署名回复进入下一轮群聊上下文。
 - 普通聊天上下文仅保存在当前进程内，退出即清空；不会读写⑥的角色经验。长会话目前没有自动截断策略，接口拒绝过长输入时显示失败。
-- 普通聊天不执行工具；`--script` 执行用户显式选定的脚本，`/task` 或 `--task` 允许模型自主分工并调用临时沙箱工具。人工批准和正式评估安排在后续轮次。
+- 普通聊天不执行工具；`--script` 执行用户显式选定的脚本，`/task` 或 `--task` 允许模型自主分工并调用临时沙箱工具。人工批准和恢复已由第三轮A提供；正式评估仍按后续计划接入。
 
 ## HKGAI 接口依据
 
@@ -74,18 +131,18 @@ python3 -B -m multiagent.runlog <TASK_ID>
 
 ## 验证
 
-私聊/群聊和沙箱验收使用显式检查，不会被 `python -O` 跳过；沙箱空结果、失败结果或路由/任务编号不匹配不能通过。
+私聊/群聊和沙箱验收使用显式检查，不会被 `uv run --locked python -O` 跳过；沙箱空结果、失败结果或路由/任务编号不匹配不能通过。
 
 无需网络或密钥的回归测试：
 
 ```sh
-python3 -m unittest discover -s tests -v
+uv run --locked python -m unittest discover -s tests -v
 ```
 
 真实验收（调用 HKGAI 三次，会使用课程额度）：
 
 ```sh
-python3 scripts/verify_live.py
+uv run --locked python scripts/verify_live.py
 ```
 
 该脚本先与分析员私聊，再向两个角色群发，检查真实发送给适配器的消息中没有私聊标记。失败时返回非零退出码。模型回答文字可变化；以成功状态、接收范围和隔离断言为准。离线测试另验证审阅员私聊、跨轮上下文、部分失败、参数和异常处理。
@@ -95,19 +152,19 @@ python3 scripts/verify_live.py
 ## B 第一轮：执行隔离
 
 需要已启动的 Docker Engine（Mac 可用 Docker Desktop）以及 `python:3.12-slim`
-镜像；首次运行可联网拉取。宿主 Python 不需要第三方依赖，不需要 HKGAI 配置。
+镜像；首次运行可联网拉取。宿主先执行`uv sync --locked`安装锁定依赖，此验收不需要HKGAI配置。
 
 ```sh
-python -B scripts/verify_sandbox.py
-python -B -m unittest discover -s tests -v
-python -B -m multiagent.sandbox --script /absolute/path/to/example.py
+uv run --locked python -B scripts/verify_sandbox.py
+uv run --locked python -B -m unittest discover -s tests -v
+uv run --locked python -B -m multiagent.sandbox --script ./example.py
 # 只发给一个角色：追加 --to analyst 或 --to reviewer
 ```
 
 这是无需 HKGAI 的独立脚本入口。也可通过上文的群聊入口显式运行本地脚本。
 编排侧使用 `with ExecutionSession() as session: session.send(source, target=None)`；
 返回与聊天相同的 Turn/TaskResult，包含父子任务编号、接收范围、角色、状态及实际输出。
-运行记录通过 `ExecutionSession(run_log=SQLiteRunLog())` 接入；`python -m multiagent.sandbox`
+运行记录通过 `ExecutionSession(run_log=SQLiteRunLog())` 接入；`uv run --locked python -m multiagent.sandbox`
 入口默认启用。每个根任务和角色子任务均在宿主 SQLite 记录编号、父编号、负责人、
 UTC 起止时间、成功／失败状态及异常摘要。默认数据库为用户目录下的
 `.arin5202/runs.sqlite3`，可用 `ARIN5202_RUN_DB` 指定其他路径。运行脚本源码及
@@ -116,7 +173,7 @@ stdout/stderr 不写入记录。
 入口输出任务编号后，可查询根任务及其子任务：
 
 ```sh
-python -m multiagent.runlog <TASK_ID>
+uv run --locked python -m multiagent.runlog 任务编号
 ```
 
 查询展开指定任务的全部后代，包括角色转派及工具记录；传入子任务编号时只查询该子树。损坏记录出现循环关系时明确报错。报告按实际起止时间计算秒数。运行记录覆盖显式脚本任务，包括独立沙箱入口和群聊的 `--script` 模式。
@@ -171,14 +228,14 @@ with ExecutionSession(run_log=SQLiteRunLog()) as session:
 跨角色投递前由 A 验证委派关系、选择接收方和需要的输出。工具不共享角色卷。
 测试脚本必须实际执行断言；单纯定义测试函数的文件可能以 0 退出。
 
-真实验收：`python -B scripts/verify_filetools.py`。脚本使用临时日志库，不需要 HKGAI。
+真实验收：`uv run --locked python -B scripts/verify_filetools.py`。脚本使用临时日志库，不需要 HKGAI。
 
 ## 第二轮⑤：模型自主分工与转派
 
 启动 Docker 后，在原 CLI 输入 `/task 完整目标`，或单次运行：
 
 ```sh
-python3 -B -m multiagent --task '核对以下数据并写摘要：三个班分别有12、18、15人，有人声称合计48人。请核对总数和平均人数。'
+uv run --locked python -B -m multiagent --task '核对以下数据并写摘要：三个班分别有12、18、15人，有人声称合计48人。请核对总数和平均人数。'
 ```
 
 `/dm`、`/group` 和普通文本继续用于对话；`/task` 启动独立任务，不自动读取私聊或之前群聊历史。任务所需材料应完整写在目标中。单次 `--task` 不与 `--message/--to/--script` 混用。
@@ -200,8 +257,8 @@ python3 -B -m multiagent --task '核对以下数据并写摘要：三个班分�
 复验两道计划指定类型的任务（会调用 HKGAI 和 Docker，多次请求消耗课程额度）：
 
 ```sh
-python3 -B scripts/verify_delegation.py --output /tmp/arin5202-phase2-a-check
-python3 -B -m unittest discover -s tests -v
+uv run --locked python -B scripts/verify_delegation.py --output evidence/phase2_a_new_run
+uv run --locked python -B -m unittest discover -s tests -v
 ```
 
 验收脚本检查双方提议与接单、数据题至少两个任务节点与一次主动转派、另一角色真实脚本输出，以及两题提议不同。针对固定数据样例，按标签核对被引用脚本输出和摘要中的“合计45、平均15”，并要求摘要明确判定声称48错误；相反判断、矛盾数值、缺失或无法识别的表述不会自动通过，需人工审阅。这是保守的固定样例检查，不是通用自然语言正确性评估器。查看输出目录的 data.md/text.md 对比工具选择和分析质量；对应 *_runs.md 可核查父子关系和耗时。只检查既有轨迹可使用 `--check-traces DATA_MD TEXT_MD`，无需网络。
@@ -240,8 +297,8 @@ CLI 保存轨迹失败时会在错误输出中报告目标路径和原因，继�
 真实 Docker 的三进程复验（使用受控响应，不调用 HKGAI）：
 
 ```sh
-python -B scripts/verify_memory.py
-python -B -m unittest discover -s tests -v
+uv run --locked python -B scripts/verify_memory.py
+uv run --locked python -B -m unittest discover -s tests -v
 ```
 
 第三阶段改用新输入 `1 2 3`，必须输出6而非历史的45；验收检查不依赖 Python `assert`，
@@ -260,9 +317,9 @@ Docker／真实 HKGAI 联调状态及下一轮交接见 [PHASE2_C_ACCEPTANCE.md]
 
 ```sh
 # 真实 Docker、受控角色响应：串联④文件操作、⑤委派、⑥经验与重启
-python -B scripts/verify_phase2.py
+uv run --locked python -B scripts/verify_phase2.py
 # 真实模型选择分工与工具；需 HKGAI 配置和 Docker，会消耗课程额度
-python -B scripts/verify_phase2.py --live --output evidence/phase2_joint_run1
+uv run --locked python -B scripts/verify_phase2.py --live --output evidence/phase2_joint_run1
 ```
 
 受控模式在单个群内任务中验证：委派角色新建并读回脚本，缺输入测试失败，修改后原脚本
@@ -282,8 +339,10 @@ FileNotFoundError，且失败日志属于本次同角色子任务；读取无关
 
 在线数据题只发送原数据目标，不要求模型执行隔离探测或指定分工。
 模型交付后、角色卷清理前，可信验收程序先确认源角色仍能读取被引用的脚本，
-再用接收角色尝试直接读取同一路径；前者须成功、后者须以 FileNotFoundError 失败。
-探测独立记录为 `isolation_source`／`isolation_probe`，不进入模型上下文或角色经验。
+再将该内容复制到源角色独有的随机探测路径、读回并核对哈希，用接收角色读取该探测路径必须以 FileNotFoundError 失败。
+这样两个角色独立创建同名脚本不会误判为泄露。探测独立记录为 `isolation_source`、`isolation_copy`、
+`isolation_copy_read`、`isolation_probe`，按 source_id、原路径、哈希、任务关系及时序配对，
+不进入模型上下文或角色经验。受控验收保留原有直接读取失败的证据路径。
 联合验证绑定本次父子任务、失败读取记录与交付时序，并要求被引用的计算子任务
 保存其成功测试做法；负责人的无关经验不能替代。已删除源文件不能作为隔离证据。
 另核对根任务成功状态，以及负责人接单、主动转派、子角色接单、实际工具执行、
@@ -298,3 +357,88 @@ FileNotFoundError，且失败日志属于本次同角色子任务；读取无关
 真实模型自主分工及引用经验仍未验收，不能宣布第二轮完整联合验收通过。
 
 2026-11-10 更新：原课程 API 与真实 Docker 的完整在线联合验收及人工复核已通过；最新结果、任务编号和所有旧失败记录见上方 A 验收文档。正式长任务复验使用 `HKGAI_TIMEOUT_SECONDS=120`，CLI 默认45秒不变。
+
+
+## 第三轮 A：人工澄清、批准与重启恢复
+
+`--task` / `/task` 现在使用可持久恢复的协作流程。输入不足时暂停并显示请求编号，
+回答后继续原任务和原角色文件；普通私聊、群聊的对话上下文仍只保留在当前进程。
+第二轮验收脚本保留原有缺输入失败的历史验收语义，第三轮新增行为单独验收。
+
+```sh
+uv run --locked python -B -m multiagent --task '计算三个班人数的合计和平均数，人数待补充'
+uv run --locked python -B -m multiagent --pending
+uv run --locked python -B -m multiagent --answer 请求编号 --response 'A班12，B班18，C班15；平均保留两位'
+uv run --locked python -B -m multiagent --approve 请求编号
+uv run --locked python -B -m multiagent --reject 请求编号
+```
+
+交互模式对应 `/pending`、`/answer 编号 答复`、`/approve 编号`、`/reject 编号`。
+重启时使用同一 `ARIN5202_RUN_DB`（默认 `~/.arin5202/runs.sqlite3`）与同一 Docker 环境。
+`--human-timeout 300` 设置每次新人工请求期限，默认5分钟，允许1至86400秒。
+单次命令退出码：成功0、等待人工答复2、失败/拒绝/超时1。等待时会释放CLI进程，
+保留私有Docker卷；截止后不能继续执行旧请求，下一次查询或答复时记录超时并清理。
+没有后台守护进程，因此程序关闭期间不会立即清理卷。
+
+关键操作必须通过可信工具注册表：批准绑定根任务、角色任务、角色、操作、目标、完整内容
+及前置状态。批准前或拒绝后执行零次；前置状态改变会产生新请求；重复恢复不重复执行。
+A 提供接入接口，B 尚需接入真实搜索、检索和 GitHub 推送。CLI 当前未注册外部关键工具，
+不能靠模型返回一个工具名就获得宿主文件或远端权限。临时角色文件的正常修改仍可直接进行。
+
+```sh
+uv run --locked python -B -m unittest discover -s tests -q
+uv run --locked python -B scripts/verify_human.py --output evidence/phase3_a_new_run
+```
+
+后者用真实 Docker 和独立进程验证恢复，以及受控宿主产物的批准、拒绝、重复恢复，
+不是在线模型自主性证据。在线澄清结果、B/C 接入约定与可靠性边界见
+[第三轮 A 验收](docs/PHASE3_A_ACCEPTANCE.md)。
+
+
+## 环境统一与跨平台验收
+
+日常回归只使用Python3.14.7：
+
+```sh
+uv sync --locked
+uv run --locked python -B -m unittest discover -s tests -v
+uv run --locked python -B -O -m unittest discover -s tests -p test_human.py -v
+uv run --locked python -B -O -m unittest discover -s tests -p test_reaudit.py -v
+uv run --locked python -B scripts/verify_human.py --output evidence/human_uv_run1
+uv run --locked python -B scripts/verify_phase2.py --output evidence/phase2_uv_run1
+```
+
+后两条需要真实Docker；每次使用新的输出目录，保留失败证据。第三方锁仅用于宿主轨迹及可信验收
+产物；Docker内的智能体代码仍使用标准库。跨进程互斥、进程退出释放锁、旧等待快照不得覆盖完成
+轨迹，都有回归检查；CLI与验收日志显式使用UTF-8，适用于中文输出与重定向。
+
+需要隔离数据库时，可在各自终端设置同一变量，并在重启后保留该设置：
+
+```sh
+# macOS / Linux
+export ARIN5202_RUN_DB="$PWD/evidence/my_run/runs.sqlite3"
+```
+
+```powershell
+# Windows PowerShell
+$env:ARIN5202_RUN_DB = Join-Path $PWD 'evidence/my_run/runs.sqlite3'
+```
+
+默认数据库仍位于当前用户目录`.arin5202/runs.sqlite3`，不会因改用uv而清空。
+
+`.github/workflows/tests.yml`准备了macOS、Windows、Linux三种系统的离线回归，**均使用同一个
+Python3.14.7**，不是再次测试多个Python版本。流程不调用课程API、不读取密钥，也不执行远端推送。
+本次尚未提交或推送，因此该流程尚未运行；本机macOS测试不能替代Windows原生测试。
+Windows组员可先按上面的通用命令执行，Docker验收需本人启动Linux containers。
+
+
+2026-11-10 uv迁移的本机验收：uv管理的CPython3.14.7下180项离线测试、26项人工恢复优化模式、
+2项轨迹优化模式全部通过；真实Docker跨进程/批准/丢卷防护与第二轮受控回归通过；原课程API
+三次真实私聊/群聊调用通过。该迁移批次未运行第二轮完整在线题集，也未执行Windows原生验收。
+证据位于`evidence/uv_python3147_2026-11-10_01/`，详情见[第三轮A验收记录](docs/PHASE3_A_ACCEPTANCE.md)。
+
+
+后续完整在线复验更新：已在同一uv3.14.7环境跑第二轮`--live`。首轮因课程API HTTP500退出1；
+同配置新数据库重试完成三段经验、数据题和文本题，但因数据摘要的引用数字/措辞识别仍退出1。
+实际计算45/15与重启新数据6/2正确，当前不能宣布完整自动验收通过。详情与原始证据见
+[A验收记录的uv完整复验](docs/PHASE2_A_ACCEPTANCE.md#2026-11-10-uv环境完整在线复验未完整通过)。

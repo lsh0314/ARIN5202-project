@@ -470,8 +470,52 @@ class IsolationPairingTests(unittest.TestCase):
         probes = [e for e in self.events if e['kind'] == 'isolation_probe']
         self.assertEqual(len(probes), 2)
         self.assertEqual(len({e['source_id'] for e in probes}), 2)
-        self.assertEqual(len({e['path'] for e in probes}), 1)
+        self.assertEqual(len({e['source_path'] for e in probes}), 1)
+        self.assertEqual(len({e['path'] for e in probes}), 2)
         validate_joint(self.events, self.log)
+
+    def test_same_filename_in_both_roles_does_not_fail_isolation(self):
+        class CollidingClient(JointClient):
+            def __init__(self):
+                super().__init__()
+                actions = list(self.actions)
+                index = next(i for i, a in enumerate(actions) if isinstance(a, dict) and a.get('action') == 'delegate')
+                actions.insert(index, tool('create', 'calc.py', '# independent lead file'))
+                self.actions = iter(actions)
+        turn, runner = run_data_acceptance(CollidingClient(), self.log, LocalExecution)
+        self.assertEqual(turn.status, 'succeeded', turn.results[0].content)
+        self.assertTrue(any(e['kind'] == 'tool' and e['role'] == 'analyst' and
+                            e['operation'] == 'read' and e['path'] == 'calc.py' and
+                            e['status'] == 'succeeded' for e in runner.events))
+        validate_joint(runner.events, self.log)
+
+    def test_actual_private_probe_leak_still_fails(self):
+        class LeakyExecution(LocalExecution):
+            def call_tool(self, role, operation, path, content):
+                if role == 'analyst' and operation == 'read' and path.startswith('.isolation-'):
+                    peer = Path(self.temp.name) / 'reviewer' / path
+                    local = Path(self.temp.name) / role / path
+                    local.parent.mkdir(exist_ok=True)
+                    local.write_text(peer.read_text())
+                return super().call_tool(role, operation, path, content)
+        turn, runner = run_data_acceptance(TwoRunClient(), self.log, LeakyExecution)
+        self.assertEqual(turn.status, 'failed')
+        self.assertIn('Lead can directly read source file', turn.results[0].content)
+
+    def test_private_copy_missing_or_tampered_proof_is_rejected(self):
+        for defect in ('missing', 'hash', 'owner', 'parent', 'source', 'order', 'record', 'source_path'):
+            with self.subTest(defect=defect):
+                events = copy.deepcopy(self.events)
+                copy_event = next(e for e in events if e['kind'] == 'isolation_copy')
+                if defect == 'missing': events.remove(copy_event)
+                elif defect == 'hash': copy_event['content_sha256'] = 'wrong'
+                elif defect == 'owner': copy_event['role'] = 'analyst'
+                elif defect == 'parent': copy_event['task_id'] = 'wrong'
+                elif defect == 'source': copy_event['source_id'] = 'wrong'
+                elif defect == 'order': events.remove(copy_event); events.append(copy_event)
+                elif defect == 'record': copy_event['result_id'] = 'wrong'
+                else: copy_event['source_path'] = 'wrong.py'
+                with self.assertRaises(AssertionError): validate_joint(events, self.log)
 
     def test_test_and_run_citations_each_get_their_own_probe(self):
         turn, runner = run_data_acceptance(TestAndRunClient(), self.log, LocalExecution)

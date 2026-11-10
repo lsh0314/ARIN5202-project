@@ -1,0 +1,33 @@
+name: Python 3.14.7 cross-platform tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.7"
+      - name: Create the locked Python 3.14.7 environment
+        run: uv sync --locked
+      - name: Check interpreter
+        run: uv run --locked python --version
+      - name: Full offline regression
+        run: uv run --locked python -B -m unittest discover -s tests -v
+      - name: Optimized human recovery regression
+        run: uv run --locked python -B -O -m unittest discover -s tests -p test_human.py -v
+      - name: Optimized concurrent trace regression
+        run: uv run --locked python -B -O -m unittest discover -s tests -p test_reaudit.py -v

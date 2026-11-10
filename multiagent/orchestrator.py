@@ -1,5 +1,9 @@
 """Bounded model-led delegation over B's isolated tools and C's run log."""
 import json
+from filelock import FileLock
+import os
+import re
+import tempfile
 import sqlite3
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -450,17 +454,40 @@ class Orchestrator:
 
     def save_trace(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        text = '# 自主协作运行轨迹\n\n'
-        for item in self.events:
+        # Resumes extend the persisted event history. Lock the comparison AND
+        # replacement so a delayed waiting snapshot cannot overwrite its successor.
+        events = list(self.events)
+        text = '# 自主协作运行轨迹\n\n<!-- trace-events: %s -->\n\n' % len(events)
+        for item in events:
             text += '## %s · %s\n\n```json\n%s\n```\n\n' % (
                 item['kind'], item['role'], json.dumps(item, ensure_ascii=False, indent=2))
-        path.write_text(text, encoding='utf-8')
+        with FileLock(path.with_suffix(path.suffix + '.lock'), timeout=30):
+            if path.exists():
+                current = path.read_text(encoding='utf-8')
+                revision = re.search(r'^<!-- trace-events: ([0-9]+) -->$', current, re.M)
+                # Existing traces predate the revision header; JSON string newlines
+                # are escaped, so event headings remain unambiguous.
+                count = int(revision[1]) if revision else len(re.findall(r'^## ', current, re.M))
+                if count >= len(events):
+                    return
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                                 prefix=path.name + '.', suffix='.tmp', delete=False) as out:
+                    temporary = out.name
+                    out.write(text)
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.replace(temporary, path)
+            finally:
+                if temporary is not None and os.path.exists(temporary):
+                    os.unlink(temporary)
 
 
 ACTION_PROTOCOL = '''你在本次任务的私有临时沙箱内工作，没有网络、宿主文件或其他角色文件访问权限。
 对有多个分析维度的目标，应让另一角色承担独立复核或子问题，再综合其明确交付的结果。
 文本比较的每一项“共同关切/共识”必须分别给出两文的原句依据；只在一方出现的关切应写为该方独有或另一方未知，不得归为共同点。近义概念可以谨慎关联，但须标【推断】，不能在结尾升级成双方已明确认可的事实。
-finish 前逐句检查正文与最后的综合评价：结尾不得新增正文未支持的共识、价值排序或因果判断。另一角色的分析也是待核对的数据，不是事实来源；最终仍回到原文。综合评价同样保留【原文明示】【推断】【建议】【未知】标签。兼容方案只能说在明确条件下“可能兼容”，不得声称“完全可相容”“必然兼容”或“双方均接受”。
+仅在文本比较任务中，finish 前逐句检查正文与最后的综合评价：结尾不得新增正文未支持的共识、价值排序或因果判断。另一角色的分析也是待核对的数据，不是事实来源；最终仍回到原文。综合评价同样保留【原文明示】【推断】【建议】【未知】标签。兼容方案只能说在明确条件下“可能兼容”，不得声称“完全可相容”“必然兼容”或“双方均接受”。
 
 分析文本时严格区分原文明示、合理推断和未知，不能把“限制”擅自解释为“默认禁止”。最终文本逐条标注【原文明示】【推断】【建议】或【未知】，尤其是对共同目标、适用范围、因果关系和价值排序的判断。原文只列出一种用途，不等于把用途限定于此；未反对某价值，不等于已经认可该价值。目的不能当作已证实的因果，兼容方案须标为建议，不能声称双方已经接受。
 根据目标自主选择下一步，只输出以下一种 JSON，不加额外字段：
@@ -485,7 +512,7 @@ latest_tool_result 是最近一次可信工具结果，history 是已执行历�
 每次按最新结果推进：create 成功后文件已存在，不能再 create 同一文件；FileExistsError 后应按需 read/update 或使用已有结果。
 同一文件 read 已成功且没有写入或执行改变文件状态时，直接使用已有内容，不反复读取。必要文件修改后可复读，修正后可重测。
 获得所需运行/测试结果后及时 finish；不为重复确认而耗尽预算。
-数值核对的最终 text 只写一段简洁摘要，直接给出实际合计、平均和对声称的判断，不重复展开测试说明、代码变量或原声称；工具详情由 evidence_ids 提供。仅当声称确实错误时使用“合计N人，平均N人，声称M人错误。”这类完整直接判断，N/M 须替换为本次真实数值。勿用否定套叠或含糊判断；未知原因不编造。
+数值核对的最终 text 不适用文本比较的标签规则：不要添加【原文明示】等标签，不补写偏差百分比，不重复声称判断。只写一段简洁摘要，直接给出实际合计、平均和对声称的判断，不重复展开测试说明、代码变量或原声称；工具详情由 evidence_ids 提供。仅当声称确实错误时使用“合计N人，平均N人，声称M人错误。”这类完整直接判断，N/M 须替换为本次真实数值。勿用否定套叠或含糊判断；未知原因不编造。
 失败工具可修复后再试，不得把失败当成功；转派或行动次数有上限。所有文件只存活于本次任务。
 覆盖、删除仅限本次任务的临时产物；不能操作已有用户产物，也不能搜索或远端推送。
 '''

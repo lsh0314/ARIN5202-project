@@ -124,7 +124,7 @@ def validate(data, text):
 
 
 def read_trace(path):
-    return [json.loads(block) for block in re.findall(r'```json\n(.*?)\n```', Path(path).read_text(), re.S)]
+    return [json.loads(block) for block in re.findall(r'```json\n(.*?)\n```', Path(path).read_text(encoding='utf-8'), re.S)]
 
 
 def main():
@@ -155,7 +155,7 @@ def main():
                         visit(child.task_id)
                 visit(turn.task_id)
                 (args.output / (name + '_runs.md')).write_text(
-                    '# 运行记录\n\n```json\n' + json.dumps(records, ensure_ascii=False, indent=2) + '\n```\n')
+                    '# 运行记录\n\n```json\n' + json.dumps(records, ensure_ascii=False, indent=2) + '\n```\n', encoding='utf-8')
                 require(turn.status == 'succeeded', turn.results[0].content)
                 traces.append(runner.events)
             print(validate(*traces))
@@ -163,4 +163,6 @@ def main():
 
 
 if __name__ == '__main__':
+    from multiagent.runtime import configure_utf8_stdio
+    configure_utf8_stdio()
     main()

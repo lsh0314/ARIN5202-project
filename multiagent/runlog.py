@@ -50,12 +50,46 @@ class SQLiteRunLog:
                     owner TEXT NOT NULL,
                     started_at TEXT NOT NULL,
                     ended_at TEXT,
-                    status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed')),
+                    status TEXT NOT NULL CHECK (status IN ('running', 'waiting', 'succeeded', 'failed', 'rejected', 'timed_out')),
                     error TEXT
                 )
             ''')
             connection.execute(
                 'CREATE INDEX IF NOT EXISTS task_runs_parent_idx ON task_runs(parent_task_id)')
+
+        self._upgrade_statuses()
+
+    def _upgrade_statuses(self):
+        # Rebuild only the legacy CHECK constraint, preserving IDs and FK targets.
+        connection = self._connect()
+        try:
+            connection.execute('PRAGMA foreign_keys = OFF')
+            with connection:
+                connection.execute('BEGIN IMMEDIATE')
+                sql = connection.execute("SELECT sql FROM sqlite_master WHERE name='task_runs'").fetchone()[0]
+                if "'waiting'" not in sql:
+                    connection.execute("""CREATE TABLE task_runs_upgrade (
+                        task_id TEXT PRIMARY KEY, parent_task_id TEXT REFERENCES task_runs(task_id),
+                        owner TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT,
+                        status TEXT NOT NULL CHECK(status IN
+                        ('running','waiting','succeeded','failed','rejected','timed_out')), error TEXT)""")
+                    connection.execute('INSERT INTO task_runs_upgrade SELECT * FROM task_runs')
+                    connection.execute('DROP TABLE task_runs')
+                    connection.execute('ALTER TABLE task_runs_upgrade RENAME TO task_runs')
+                    connection.execute('CREATE INDEX task_runs_parent_idx ON task_runs(parent_task_id)')
+                    if connection.execute('PRAGMA foreign_key_check').fetchone():
+                        raise ValueError('Run-log migration would break task references')
+        finally:
+            connection.close()
+
+    def set_waiting(self, task_ids, waiting=True):
+        before, after = ('running', 'waiting') if waiting else ('waiting', 'running')
+        with self._transaction() as connection:
+            for task_id in task_ids:
+                changed = connection.execute('UPDATE task_runs SET status=? WHERE task_id=? AND status=?',
+                                             (after, task_id, before))
+                if changed.rowcount != 1:
+                    raise ValueError('Task is not in expected resume state: ' + task_id)
 
     def _connect(self):
         connection = sqlite3.connect(str(self.path), timeout=30)
@@ -87,12 +121,12 @@ class SQLiteRunLog:
                 (task_id, parent_task_id, owner, self._now()))
 
     def finish(self, task_id: str, status: str, error: Optional[str] = None) -> None:
-        if status not in ('succeeded', 'failed'):
-            raise ValueError('Final run status must be succeeded or failed')
+        if status not in ('succeeded', 'failed', 'rejected', 'timed_out'):
+            raise ValueError('Invalid terminal task status')
         with self._transaction() as connection:
             result = connection.execute(
                 '''UPDATE task_runs SET ended_at = ?, status = ?, error = ?
-                   WHERE task_id = ? AND status = 'running' ''',
+                   WHERE task_id = ? AND status IN ('running', 'waiting') ''',
                 (self._now(), status, error, task_id))
             if result.rowcount != 1:
                 raise ValueError('No running task found for id: ' + task_id)
@@ -101,7 +135,7 @@ class SQLiteRunLog:
         with self._transaction() as connection:
             result = connection.execute(
                 '''UPDATE task_runs SET ended_at = ?, status = 'failed', error = ?
-                   WHERE task_id = ? AND status IN ('running', 'succeeded') ''',
+                   WHERE task_id = ? AND status IN ('running', 'waiting', 'succeeded') ''',
                 (self._now(), error, task_id))
             if result.rowcount != 1:
                 raise ValueError('No active task found for id: ' + task_id)
@@ -166,4 +200,6 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
+    from .runtime import configure_utf8_stdio
+    configure_utf8_stdio()
     raise SystemExit(main())

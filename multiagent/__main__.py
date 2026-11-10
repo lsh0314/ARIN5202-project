@@ -1,4 +1,6 @@
 import argparse
+import json
+from datetime import datetime
 import sqlite3
 import sys
 from pathlib import Path
@@ -9,6 +11,7 @@ from .hkgai import HKGAIClient, ModelError, load_env
 from .runlog import SQLiteRunLog
 from .sandbox import ExecutionSession
 from .orchestrator import Orchestrator
+from .human_orchestrator import HumanOrchestrator
 
 
 HELP = '''命令：
@@ -16,6 +19,10 @@ HELP = '''命令：
   /dm reviewer 消息   与审阅员私聊
   /group 消息         向两个角色发送群消息
   /task 目标          自主分工、转派并在临时沙箱执行
+  /pending            查看待处理人工请求（重启后仍可用）
+  /answer 编号 答复   回答澄清请求
+  /approve 编号       批准该请求展示的具体操作
+  /reject 编号        拒绝并终止任务
   /help               查看帮助
   /quit               退出
 普通文本默认发到群聊。上下文只在当前进程内保存，私聊与群聊分开。'''
@@ -28,19 +35,21 @@ def display(turn):
             result.role_id, result.status, result.task_id, result.content))
 
 
-def run_task(client, goal):
+def run_task(client, goal=None, *, human=False, request_id=None, decision=None, answer=None, timeout=300):
     def progress(event):
         print('[%s] %s | %s' % (event['kind'], event['role'], event['task_id']), flush=True)
     try:
         log = SQLiteRunLog()
-        orchestrator = Orchestrator(client, log, on_event=progress)
+        orchestrator = (HumanOrchestrator(client, log, on_event=progress, human_timeout=timeout)
+                        if human else Orchestrator(client, log, on_event=progress))
     except (OSError, sqlite3.Error) as exc:
         print('任务存储初始化失败：%s。任务未启动。' % exc, file=sys.stderr)
         return 1
     try:
-        turn = orchestrator.run(goal)
-    except (OSError, sqlite3.Error) as exc:
-        print('任务存储失败：%s。无法确认完整运行记录。' % exc, file=sys.stderr)
+        turn = (orchestrator.resume(request_id, decision, answer) if request_id
+                else orchestrator.run(goal))
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        print('任务存储或恢复失败：%s。无法确认完整运行记录。' % exc, file=sys.stderr)
         return 1
     finally:
         if orchestrator.events:
@@ -54,7 +63,19 @@ def run_task(client, goal):
             else:
                 print('协作轨迹：%s' % trace)
     display(turn)
-    return 0 if turn.status == 'succeeded' else 1
+    return 0 if turn.status == 'succeeded' else (2 if turn.status == 'waiting' else 1)
+
+
+def show_pending():
+    runner = HumanOrchestrator(None, SQLiteRunLog())
+    for row in runner.store.pending():
+        if datetime.fromisoformat(runner.log._now()) >= datetime.fromisoformat(row['expires_at']):
+            run_task(None, human=True, request_id=row['request_id'], decision='timeout')
+        else:
+            print(json.dumps({key: row[key] for key in
+                              ('request_id', 'root_id', 'role', 'kind', 'expires_at', 'payload')},
+                             ensure_ascii=False, indent=2))
+    return 0
 
 
 def run_group_script(session, message, script):
@@ -96,7 +117,20 @@ def main(argv=None):
     parser.add_argument('--to', choices=[r.id for r in ROLES], help='指定私聊角色；省略则群聊')
     parser.add_argument('--script', type=Path, help='在群聊各角色的沙箱运行指定的本地 Python 脚本')
     parser.add_argument('--task', help='自主完成目标（使用 HKGAI 和 Docker）')
+    human_args = parser.add_mutually_exclusive_group()
+    human_args.add_argument('--pending', action='store_true', help='列出待处理请求，并终止已过期任务')
+    human_args.add_argument('--answer', metavar='REQUEST', help='回复澄清请求编号')
+    human_args.add_argument('--approve', metavar='REQUEST', help='批准具体操作请求编号')
+    human_args.add_argument('--reject', metavar='REQUEST', help='拒绝请求编号')
+    parser.add_argument('--response', help='与 --answer 配合的具体答复')
+    parser.add_argument('--human-timeout', type=int, default=300, help='人工答复期限秒数，默认300')
     args = parser.parse_args(argv)
+    if not 1 <= args.human_timeout <= 86400:
+        parser.error('--human-timeout 必须为1..86400秒')
+    if bool(args.answer) != (args.response is not None):
+        parser.error('--answer 与 --response 必须一起使用')
+    if any((args.pending, args.answer, args.approve, args.reject)) and any((args.task, args.message, args.to, args.script)):
+        parser.error('人工请求命令不能与新任务或聊天命令混用')
     if args.task is not None and (args.message is not None or args.to or args.script is not None):
         parser.error('--task 不与 --message、--to 或 --script 同用')
     if args.to and args.message is None:
@@ -105,9 +139,17 @@ def main(argv=None):
         parser.error('--script 需要配合群聊 --message')
     try:
         load_env()
+        if args.pending:
+            return show_pending()
+        if args.reject:
+            return run_task(None, human=True, request_id=args.reject, decision='reject')
         session = ChatSession(HKGAIClient())
+        if args.answer or args.approve:
+            return run_task(session.client, human=True, request_id=args.answer or args.approve,
+                            decision='answer' if args.answer else 'approve', answer=args.response,
+                            timeout=args.human_timeout)
         if args.task is not None:
-            return run_task(session.client, args.task)
+            return run_task(session.client, args.task, human=True, timeout=args.human_timeout)
         if args.script is not None:
             return run_group_script(session, args.message, args.script)
         if args.message is not None:
@@ -129,7 +171,18 @@ def main(argv=None):
                 continue
             try:
                 if line.startswith('/task '):
-                    run_task(session.client, line[len('/task '):])
+                    run_task(session.client, line[len('/task '):], human=True, timeout=args.human_timeout)
+                    continue
+                if line == '/pending':
+                    show_pending()
+                    continue
+                command = line.split(maxsplit=2)
+                if command[0] in ('/answer', '/approve', '/reject'):
+                    decision = command[0][1:]
+                    if len(command) != (3 if decision == 'answer' else 2):
+                        raise ValueError('用法：/answer 编号 答复，或 /approve|/reject 编号')
+                    run_task(session.client, human=True, request_id=command[1], decision=decision,
+                             answer=command[2] if decision == 'answer' else None, timeout=args.human_timeout)
                     continue
                 target = None
                 if line.startswith('/dm '):
@@ -154,4 +207,6 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
+    from .runtime import configure_utf8_stdio
+    configure_utf8_stdio()
     sys.exit(main())

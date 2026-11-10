@@ -1,5 +1,7 @@
 """Docker execution boundary. Only trusted orchestration may call this module."""
 import subprocess
+import secrets
+import re
 import sqlite3
 import sys
 from dataclasses import replace
@@ -23,6 +25,7 @@ class ExecutionSession:
         self.roles = tuple(r.id for r in ROLES)
         self.prefix = 'arin-b-' + uuid4().hex
         self.volumes = {}
+        self.workspace_dirs = {role: secrets.token_hex(16) for role in self.roles}
         self.closed = False
         self._last_root_task_id = None
 
@@ -41,7 +44,9 @@ class ExecutionSession:
                 result = self._docker(['run', '--rm', '--network=none', '--cap-drop=ALL',
                     '--cap-add=CHOWN', '--security-opt=no-new-privileges',
                     '--mount', 'type=volume,src=' + volume + ',dst=/workspace,volume-nocopy',
-                    self.image, 'chown', '65534:65534', '/workspace'], timeout=120)
+                    self.image, 'python', '-B', '-c',
+                    'import os,sys; os.mkdir(sys.argv[1]); os.chown(sys.argv[1],65534,65534)',
+                    '/workspace/' + self.workspace_dirs[role]], timeout=120)
                 if result.returncode:
                     raise RuntimeError('Cannot initialize workspace: ' + result.stderr)
             return self
@@ -53,6 +58,60 @@ class ExecutionSession:
                     'Sandbox initialization failed: %s; cleanup failed: %s' %
                     (exc, cleanup_exc)) from exc
             raise
+
+    def checkpoint(self):
+        if self.closed or set(self.volumes) != set(self.roles):
+            raise ValueError('Only active role workspaces can be checkpointed')
+        return {'prefix': self.prefix, 'volumes': dict(self.volumes),
+                'workspace_dirs': dict(self.workspace_dirs),
+                'image': self.image, 'timeout': self.timeout}
+
+    @classmethod
+    def _from_checkpoint(cls, snapshot, run_log, root_task_id):
+        session = cls(image=snapshot['image'], timeout=snapshot['timeout'],
+                      run_log=run_log, root_task_id=root_task_id)
+        prefix = snapshot['prefix']
+        if (not re.fullmatch(r'arin-b-[0-9a-f]{32}', prefix) or
+                snapshot['volumes'] != {role: prefix + '-' + role for role in session.roles}):
+            raise ValueError('Invalid private workspace checkpoint')
+        saved_dirs = snapshot.get('workspace_dirs', {})
+        if saved_dirs and (set(saved_dirs) != set(session.roles) or
+                           any(not isinstance(v, str) or not re.fullmatch(r'[0-9a-f]{32}', v)
+                               for v in saved_dirs.values())):
+            raise ValueError('Invalid workspace mount identity')
+        session.workspace_dirs = dict(saved_dirs)
+        session.prefix, session.volumes = prefix, dict(snapshot['volumes'])
+        return session
+
+    @classmethod
+    def restore(cls, snapshot, run_log, root_task_id):
+        session = cls._from_checkpoint(snapshot, run_log, root_task_id)
+        for volume in session.volumes.values():
+            result = session._docker(['volume', 'inspect', volume])
+            if result.returncode:
+                raise RuntimeError('Saved workspace is missing; refusing to recreate it silently')
+        if not session.workspace_dirs:
+            raise RuntimeError('Legacy checkpoint has no mount identity; refusing unsafe resume')
+        return session
+
+    @classmethod
+    def discard(cls, snapshot, run_log, root_task_id):
+        """Terminal-only cleanup, tolerating absent volumes without recreating them.
+
+        Validate checkpoint ownership before deletion; never change task status.
+        --force makes an absent volume idempotent, not an in-use volume removable.
+        """
+        session = cls._from_checkpoint(snapshot, run_log, root_task_id)
+        errors = []
+        for volume in session.volumes.values():
+            try:
+                result = session._docker(['volume', 'rm', '--force', volume])
+                if result.returncode:
+                    errors.append(result.stderr)
+            except Exception as exc:
+                errors.append(str(exc))
+        if errors:
+            raise RuntimeError('Saved workspace cleanup failed: ' + '; '.join(errors))
 
     def close(self):
         errors = []
@@ -112,7 +171,7 @@ class ExecutionSession:
                         '--memory=128m', '--memory-swap=128m', '--cpus=1',
                         '--ulimit', 'fsize=1048576:1048576',
                         '--tmpfs', '/tmp:rw,noexec,nosuid,size=16m',
-                        '--mount', 'type=volume,src=' + self.volumes[role] + ',dst=/workspace,volume-nocopy',
+                        '--mount', 'type=volume,src=' + self.volumes[role] + ',dst=/workspace,volume-nocopy,volume-subpath=' + self.workspace_dirs[role],
                         '--workdir=/workspace', '--env', 'ROLE_ID=' + role,
                         '--env', 'PYTHONIOENCODING=utf-8',
                         self.image, 'python', '-B', '-']
@@ -124,6 +183,11 @@ class ExecutionSession:
                 try:
                     try:
                         result = self._docker(args, input=text, timeout=self.timeout)
+                        # The Engine resolves the saved random subdirectory during
+                        # mounting, before Python starts. A replacement empty volume
+                        # cannot satisfy it; do not return this as a repairable tool error.
+                        if result.returncode in (125, 126, 127):
+                            raise RuntimeError('Workspace infrastructure failure: ' + result.stderr)
                         stdout = result.stdout
                         status = 'succeeded' if result.returncode == 0 else 'failed'
                         content = 'exit_code=%s\nstdout:\n%s\nstderr:\n%s' % (
@@ -200,4 +264,6 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
+    from .runtime import configure_utf8_stdio
+    configure_utf8_stdio()
     raise SystemExit(main())

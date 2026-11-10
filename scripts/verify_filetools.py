@@ -42,6 +42,8 @@ def verify(session, log):
 
 
 if __name__ == '__main__':
+    from multiagent.runtime import configure_utf8_stdio
+    configure_utf8_stdio()
     with TemporaryDirectory() as directory:
         log = SQLiteRunLog(Path(directory) / 'runs.sqlite3')
         with ExecutionSession(run_log=log) as session:

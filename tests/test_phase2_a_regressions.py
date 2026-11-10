@@ -129,7 +129,7 @@ class TraceFailureTests(unittest.TestCase):
                 turn = Turn('root', ('analyst',), 'task', 'succeeded', (result,))
                 out, err = io.StringIO(), io.StringIO()
                 with patch('multiagent.__main__.SQLiteRunLog', return_value=log), \
-                     patch('multiagent.__main__.Orchestrator') as factory, \
+                     patch('multiagent.__main__.' + ('HumanOrchestrator' if interactive else 'Orchestrator')) as factory, \
                      patch('multiagent.__main__.load_env'), \
                      patch('multiagent.__main__.HKGAIClient'), \
                      patch('builtins.input', side_effect=['/task 目标', '/help', '/quit']), \
