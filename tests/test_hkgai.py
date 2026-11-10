@@ -26,6 +26,21 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(request.get_header('Authorization'), 'Bearer test-secret')
         self.assertEqual(json.loads(request.data)['model'], 't2_hkgai-v3_fp8_1m_e7')
         self.assertFalse(json.loads(request.data)['stream'])
+        self.assertNotIn('response_format', json.loads(request.data))
+
+    def test_timeout_is_bounded_configurable_and_does_not_retry(self):
+        self.assertEqual(HKGAIClient().timeout, 45)
+        os.environ['HKGAI_TIMEOUT_SECONDS'] = '120'
+        client = HKGAIClient()
+        with patch.object(client.opener, 'open', side_effect=TimeoutError) as call:
+            with self.assertRaises(ModelError):
+                client.complete([])
+            self.assertEqual(call.call_count, 1)
+            self.assertEqual(call.call_args.kwargs['timeout'], 120)
+        for value in ('0', '-1', '301', 'nan', '1.5', 'wrong'):
+            os.environ['HKGAI_TIMEOUT_SECONDS'] = value
+            with self.subTest(value=value), self.assertRaises(ModelError):
+                HKGAIClient()
 
     def test_errors_never_expose_response_body_or_key(self):
         client = HKGAIClient()
@@ -49,7 +64,23 @@ class AdapterTests(unittest.TestCase):
         with patch.object(client.opener, 'open', return_value=reply) as call:
             self.assertEqual(client.complete_structured([]), '{}')
         payload = json.loads(call.call_args.args[0].data)
-        self.assertEqual(payload['stop'], ['<system>', '</system>', '<tool>', '</tool>'])
+        self.assertEqual(payload['response_format'], {'type': 'json_object'})
+        self.assertEqual(payload['stop'], ['<system>', '</system>', '<｜DSML｜', '</｜DSML｜'])
+
+    def test_structured_schema_is_sent_without_silent_downgrade(self):
+        client = HKGAIClient()
+        schema = {'type': 'object', 'properties': {'accept': {'type': 'boolean'}},
+                  'required': ['accept'], 'additionalProperties': False}
+        reply = io.BytesIO(b'{"choices":[{"message":{"content":"{}"}}]}')
+        with patch.object(client.opener, 'open', return_value=reply) as call:
+            client.complete_structured([], schema=schema)
+        payload = json.loads(call.call_args.args[0].data)
+        self.assertEqual(payload['response_format'], {'type': 'json_schema', 'json_schema': {
+            'name': 'phase_response', 'strict': True, 'schema': schema}})
+        with patch.object(client.opener, 'open', side_effect=HTTPError(client.url, 400, 'bad schema', {}, None)) as call:
+            with self.assertRaises(ModelError):
+                client.complete_structured([], schema=schema)
+            self.assertEqual(call.call_count, 1)
 
     def test_reject_other_provider_and_redirect(self):
         os.environ['HKGAI_BASE_URL'] = 'https://example.com'

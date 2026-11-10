@@ -36,7 +36,7 @@ def check_fixture_numbers(text, source):
     for label, (pattern, expected) in labels.items():
         values = []
         for clause in re.split(r'[，。；\n]', normalized):
-            for match in re.finditer(pattern + r'\s*(?:应为|应是|为|是|=|:)?\s*'
+            for match in re.finditer(r'(?<![A-Za-z0-9_])' + pattern + r'\s*(?:应为|应是|为|是|=|:)?\s*'
                                     r'([0-9]+(?:\.[0-9]+)?(?:\s*[+*/÷×=−-]\s*[0-9]+(?:\.[0-9]+)?)*)',
                                     clause, re.I):
                 if (re.search(r'声称|宣称|原称', clause[:match.start()]) or
@@ -59,10 +59,15 @@ def check_fixture_summary(text):
     normalized = re.sub(r'\s+', '', text.replace('**', '').replace('`', ''))
     claims = [clause for clause in re.split(r'[，,。；;！？!?\n]', normalized)
               if '48' in clause and re.search(r'声称|宣称|说法', clause)]
-    subject = (r'(?:(?:有人|原)?(?:声称|宣称)[“"‘\']?(?:合计)?48人?[”"’\']?(?:的说法)?'
-               r'|[“"‘\']?合计48人?[”"’\']?的?说法)')
-    direct = subject + r'(?:是|为|均)?(?:不正确|错误|不成立|不属实)'
-    if not claims or any(re.fullmatch(direct, clause) is None for clause in claims):
+    subject = (r'(?:(?:有人|原)?(?:声称|宣称)(?:的)?[“"‘\']?(?:合计(?:为)?)?48人?[”"’\']?(?:的说法)?'
+               r'|[“"‘\']?合计48人?[”"’\']?(?:的?说法|的声称))')
+    direct = r'(?:(?:因此|所以|故|据此|由此可知)[：:]?|结论[：:])?' + subject + r'(?:是|为|均)?(?:不正确|错误|不成立|不属实)' + r'(?:（(?:相差|多算了?|高估了?|比实际多|较实际多)3人）|\((?:相差|多算了?|高估了?|比实际多|较实际多)3人\))?'
+    # An exact report of the supplied premise is not itself a verdict. Still
+    # require a direct rejection, and reject every other unsupported claim.
+    premise = r'有人(?:声称|宣称)[“\"‘\']?(?:合计(?:为)?)?48人?[”\"’\']?'
+    if (not any(re.fullmatch(direct, clause) for clause in claims) or
+            any(re.fullmatch(direct, clause) is None and re.fullmatch(premise, clause) is None
+                for clause in claims)):
         raise AssertionError('Summary: must explicitly reject the claim of 48; human review required')
 
 

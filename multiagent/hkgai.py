@@ -32,6 +32,12 @@ class NoRedirect(HTTPRedirectHandler):
 class HKGAIClient:
     def __init__(self):
         self.key = os.environ.get('HKGAI_API_KEY', '').strip()
+        try:
+            self.timeout = int(os.environ.get('HKGAI_TIMEOUT_SECONDS', '45'))
+        except ValueError:
+            raise ModelError('HKGAI_TIMEOUT_SECONDS 必须是 1 到 300 的整数秒。') from None
+        if not 1 <= self.timeout <= 300:
+            raise ModelError('HKGAI_TIMEOUT_SECONDS 必须是 1 到 300 的整数秒。')
         self.model = os.environ.get('HKGAI_MODEL', 't2_hkgai-v3_fp8_1m_e7')
         base = os.environ.get('HKGAI_BASE_URL', 'https://api1.hkgai.net').rstrip('/')
         parsed = urlparse(base)
@@ -48,9 +54,13 @@ class HKGAIClient:
     def complete(self, messages):
         return self._complete(messages)
 
-    def complete_structured(self, messages):
+    def complete_structured(self, messages, schema=None):
         # Stop before simulated tool/system turns; actual results only come from our runner.
-        return self._complete(messages, stop=['<system>', '</system>', '<tool>', '</tool>'])
+        response_format = ({'type': 'json_schema', 'json_schema': {
+            'name': 'phase_response', 'strict': True, 'schema': schema}}
+            if schema is not None else {'type': 'json_object'})
+        return self._complete(messages, response_format=response_format,
+                              stop=['<system>', '</system>', '<｜DSML｜', '</｜DSML｜'])
 
     def _complete(self, messages, **options):
         body = json.dumps(dict(model=self.model, messages=messages, stream=False, **options)).encode('utf-8')
@@ -59,7 +69,7 @@ class HKGAIClient:
             'Content-Type': 'application/json',
         }, method='POST')
         try:
-            with self.opener.open(request, timeout=45) as response:
+            with self.opener.open(request, timeout=self.timeout) as response:
                 data = json.load(response)
             content = data['choices'][0]['message']['content']
             if not isinstance(content, str) or not content.strip():

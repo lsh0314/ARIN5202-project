@@ -144,11 +144,13 @@ def validate_joint(events, log):
                 calculation_tasks.add(child.task_id)
                 require(final['evidence'][source] == evidence, 'Final evidence changed after delivery')
                 denied = [e for e in events if e['kind'] in ('tool', 'isolation_probe') and
+                          (e['kind'] == 'tool' or e.get('source_id') == source) and
                           e['task_id'] == final['task_id'] and
                           e['role'] == final['role'] and e['operation'] == 'read' and
                           e['path'] == evidence['path'] and e['status'] == 'failed' and
                           'FileNotFoundError' in e['output'] and
-                          events.index(e) > events.index(delivery)]
+                          events.index(e) > events.index(delivery) and
+                          (e['kind'] == 'isolation_probe' or events.index(e) < events.index(final))]
                 require(denied, 'Lead did not demonstrate inability to read child source')
                 for denial in denied:
                     denied_record = log.get(denial['result_id'])
@@ -158,11 +160,12 @@ def validate_joint(events, log):
                             'Isolation failure is not a current lead tool record')
                     if denial['kind'] == 'isolation_probe':
                         source_checks = [e for e in events if e['kind'] == 'isolation_source' and
-                                         e['source_id'] == source and e['role'] == evidence['owner'] and
+                                         e.get('source_id') == source and e.get('operation') == 'read' and e['role'] == evidence['owner'] and
                                          e['task_id'] == child.task_id and e['path'] == evidence['path'] and
                                          e['status'] == 'succeeded' and
                                          events.index(delivery) < events.index(e) < events.index(denial)]
-                        require(denial['source_id'] == source and source_checks,
+                        require(denial['source_id'] == source and len(source_checks) == 1 and
+                                events.index(final) < events.index(source_checks[0]) < events.index(denial),
                                 'Isolation probe did not verify an existing source first')
                         for check in source_checks:
                             existing = log.get(check['result_id'])
@@ -201,8 +204,8 @@ def run_data_acceptance(client, log, execution_factory: ExecutionFactory = Execu
             final = next(e for e in runner.events if e['kind'] == 'finished' and
                          e['recipient'] == 'human')
             sources = [(source, evidence) for source, evidence in final['evidence'].items()
-                       if evidence['owner'] != final['role'] and evidence['operation'] == 'run']
-            require(sources, 'No delegated script result available for isolation probe')
+                       if evidence['owner'] != final['role']]
+            require(any(evidence['operation'] == 'run' for _, evidence in sources), 'No delegated script result available for isolation probe')
             previous = execution.root_task_id
             try:
                 for source, evidence in sources:
@@ -287,6 +290,16 @@ def save_runs(log, root, path):
 
 
 def check_live_numbers(stdout, total, average):
+    # Accept only complete lines made of explicit numeric assignments. A model
+    # may put total and average on the same line; no semantic inference is needed.
+    assignment = r'(?:total|average)\s*[=:]\s*-?\d+(?:\.\d+)?'
+    normalized = []
+    for line in stdout.splitlines():
+        if re.fullmatch(r'\s*' + assignment + r'(?:[ \t]+' + assignment + r')*\s*', line, re.I):
+            normalized.extend(re.findall(assignment, line, re.I))
+        else:
+            normalized.append(line)
+    stdout = '\n'.join(normalized)
     for label, expected in (('total', total), ('average', average)):
         values = re.findall(r'(?im)^\s*%s\s*[=:]\s*(-?\d+(?:\.\d+)?)\s*$' % label, stdout)
         require(values and all(float(value) == expected for value in values),

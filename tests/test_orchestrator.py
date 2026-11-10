@@ -130,10 +130,11 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(turn.results[0].role_id, 'reviewer')
         self.assertTrue(any(e['kind'] == 'agreement' for e in runner.events))
 
-    def test_rejected_subtask_terminates_ancestors(self):
+    def test_parent_can_fail_after_rejected_subtask(self):
         turn, _, _ = self.run_actions(negotiation() + [ACCEPT,
             dict(action='delegate', to='reviewer', goal='完整子任务'),
-            {'accept': False, 'reason': '信息不足'}])
+            {'accept': False, 'reason': '信息不足'},
+            dict(action='fail', reason='现有授权输入不足以修复委派')])
         self.assertEqual(turn.status, 'failed')
         parent, = self.log.children(turn.task_id)
         child, = self.log.children(parent.task_id)
