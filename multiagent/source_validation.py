@@ -19,6 +19,22 @@ def tool_content(action):
     return content
 
 
+def normalize_lines_placeholder(action):
+    """Drop only a null placeholder from an otherwise exact lines-write shape.
+
+    Call after strict JSON decoding (duplicate keys must already be rejected).
+    Return a new object, preserve all source bytes, and leave full action/path/
+    syntax/authorization validation to the existing validator before dispatch.
+    """
+    if (set(action) == {'action', 'operation', 'path', 'lines', 'content'}
+            and action['action'] == 'tool'
+            and action['operation'] in ('create', 'update')
+            and action['content'] is None):
+        tool_content(action)  # Check array items and joined size, without execution.
+        return {key: value for key, value in action.items() if key != 'content'}
+    return action
+
+
 def check_python(content, path):
     try:
         # Host is 3.14; reject syntax newer than the Docker worker's Python 3.12.

@@ -13,7 +13,7 @@ from .chat import ROLES, TaskResult, Turn
 from .filetools import tool_source
 from .memory import SQLiteRoleMemory
 from .sandbox import ExecutionSession
-from .source_validation import PythonSourceError, check_python, tool_content
+from .source_validation import PythonSourceError, check_python, tool_content, normalize_lines_placeholder
 from .results import NumericContract, NumericReport
 
 
@@ -155,12 +155,16 @@ class Orchestrator(GraphRuntimeMixin):
             if candidate.startswith('```json\n') and candidate.endswith('\n```'):
                 candidate = candidate[8:-4]
             value = None
+            normalized = False
             try:
                 value = json.loads(candidate, object_pairs_hook=_unique_json_object,
                                    parse_constant=_reject_json_constant)
                 if not isinstance(value, dict):
                     raise ValueError('Expected object')
                 if validator is not None:
+                    canonical_action = normalize_lines_placeholder(value)
+                    normalized = canonical_action is not value
+                    value = canonical_action
                     validator(value)
             except (ValueError, TypeError) as exc:
                 self.event('invalid_response', task_id, role, attempt=attempt + 1, response=raw, error=str(exc))
@@ -208,6 +212,9 @@ class Orchestrator(GraphRuntimeMixin):
                 messages.extend([{'role': 'assistant', 'content': raw},
                                  {'role': 'user', 'content': '响应校验失败：%s。没有执行该行动，也没有创建子任务。允许角色仅为 %s。只纠正本次响应，不提前执行下一阶段；不要把对象包在 action 中，不要复制上下文字段。当前阶段要求再次列出如下：\n%s\n请依据真实上下文重新判断并返回符合上述协议的单个 JSON 对象，不添加其他字段或对象。' % (exc, ', '.join(self.roles), instruction) + repair_hint}])
                 continue
+            if normalized:
+                self.event('response_normalized', task_id, role,
+                           normalization='null_content_with_lines', response=raw, normalized=value)
             self.event('model', task_id, role, response=value)
             return value
         raise ProtocolError('模型两次未返回合法协议响应；未执行该行动。')

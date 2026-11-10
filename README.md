@@ -536,3 +536,14 @@ uv run --locked python -m multiagent --task "计算3.5与3.75的合计费用，�
 已将原联合验收的该条件接入闭环，并保留失败目录 `_01/`。本次新增代码已本地提交保存，未合并、未推送。
 
 数据题和文本题是项目自行拟定的组内开发验收样例，不是老师发布的统一测试集。本文“完整在线验收”指完整运行这套组内验收流程，不代表课程正式测试或成绩。
+
+
+#### 写入响应中的空占位兼容
+
+接收模型响应时，严格JSON解析之后，仅对顶层恰好为action、operation、path、lines、content，
+且action=tool、operation为create/update、content严格为null、lines类型及长度合法的情况，
+移除无内容的content占位。随后仍经过完整路径、源码、权限、重复行动检查，再执行一次。
+轨迹的response_normalized事件保存原始响应及规范化结果；不增加重试或总步数预算。
+生成提示和严格Schema仍优先要求只使用lines或content其中一种，不鼓励混合格式。
+重复键、其他未知字段、非null的content（包括空字符串、false、0）均不通过该兼容路径。
+原8道新题的7/8结果保持不变，不能用修复后结果回写旧成绩。
