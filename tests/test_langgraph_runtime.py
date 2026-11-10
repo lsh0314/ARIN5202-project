@@ -178,5 +178,27 @@ class GraphRuntimeTests(unittest.TestCase):
         self.assertEqual(self.artifact.writes, 1)
 
 
+    def test_observed_duplicate_content_never_executes_in_either_mode(self):
+        # Exact two HKGAI replies from failed restart root
+        # 49cb1628-0018-42ff-a996-d4c252b6ad78; no normalization/drop of keys.
+        from unittest.mock import Mock
+        responses = ['{"action":"tool","operation":"create","path":"test.py","content":"with open(\'input.txt\', encoding=\'utf-8\') as f:\\n    nums = [int(line.strip()) for line in f if line.strip()]\\n\\nprint(\'input=\', nums)\\ntotal = sum(nums)\\naverage = total / len(nums)\\nprint(\'total=\', total)\\nprint(\'average=\', average)\\n\\nassert len(nums) == 3, \'expect 3 classes\'\\nassert total == 6, \'total should be 6\'\\nassert average == 2, \'average should be 2\'\\nprint(\'ALL ASSERTIONS PASSED\')\\n" ,"content_note":null,"content":null}', '{"action":"tool","operation":"create","path":"test.py","content":"with open(\'input.txt\', encoding=\'utf-8\') as f:\\n    nums = [int(line.strip()) for line in f if line.strip()]\\n\\nprint(\'input=\', nums)\\ntotal = sum(nums)\\naverage = total / len(nums)\\nprint(\'total=\', total)\\nprint(\'average=\', average)\\n\\nassert len(nums) == 3, \'expect 3 classes\'\\nassert total == 6, \'total should be 6\'\\nassert average == 2, \'average should be 2\'\\nprint(\'ALL ASSERTIONS PASSED\')\\n","content":null}']
+        for human in (False, True):
+            with self.subTest(human=human):
+                client = Mock(spec=['complete'])
+                client.complete.side_effect = [json.dumps(a) for a in negotiation() + [ACCEPT]] + responses
+                runner = self.runner([], human)
+                runner.client = client
+                result = runner.run('读取本次人数并编写测试')
+                self.assertEqual(result.status, 'failed')
+                self.assertEqual(runner.execution.calls, [])
+                self.assertTrue(runner.execution.closed)
+                self.assertEqual(client.complete.call_count, 7)
+                invalid = [e for e in runner.events if e['kind'] == 'invalid_response']
+                self.assertEqual([e['error'] for e in invalid], ['Duplicate JSON field'] * 2)
+                self.assertEqual(len(self.log.children(result.task_id)), 1)
+                self.assertEqual(self.log.get(result.task_id).status, 'failed')
+
+
 if __name__ == '__main__':
     unittest.main()

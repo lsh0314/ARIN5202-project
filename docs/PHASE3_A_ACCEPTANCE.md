@@ -300,9 +300,9 @@ worktree；没有新建远端仓库、重写作者历史、合并或推送。当
 
 | 检查 | 结果 | 证据 |
 | --- | --- | --- |
-| 全量离线 | 原180项未改动＋新增12项，192项通过 | `offline.log`、`offline.exit` |
+| 全量离线 | 原180项未改动＋新增13项，193项通过 | `offline.log`、`offline.exit` |
 | 人工审批/恢复优化模式 | 26项通过，退出0 | `human_optimized.log` |
-| 迁移专用优化模式 | 12项通过，退出0 | `graph_optimized.log` |
+| 迁移专用优化模式 | 13项通过，退出0 | `graph_optimized.log` |
 | 既有并发轨迹/挂载优化模式 | 2项通过，退出0 | `reaudit_optimized.log` |
 | 真实Docker跨进程恢复、批准、缺卷和挂载竞态 | PASS，退出0 | `human_docker.log`、`human_docker/` |
 | 第二轮真实Docker受控联合验收 | PASS，退出0；不代表模型自主性在线通过 | `phase2_controlled.log`、`phase2_controlled/` |
@@ -325,3 +325,11 @@ worktree；没有新建远端仓库、重写作者历史、合并或推送。当
 - 本机真实执行为 macOS；Windows/Linux 宿主 CI 尚未运行，不声称原生平台已通过。
 - 本轮没有修改 `verify_delegation.py` 或其他摘要评分规则。之前 uv 完整在线验收中的中文摘要
   误判仍属于已知基线问题，迁移到框架不自动解决；新的正式在线结果由后续独立复验记录。
+
+补充实测协议回归：完整在线重启任务 `49cb1628-0018-42ff-a996-d4c252b6ad78` 的两条
+重复 `content` 原始 JSON 已固化到 `test_langgraph_runtime.py`；普通和人工模式均在两次
+校验失败后停止，相关工具执行零次。只读回放原基线 `865dd07` 也得到相同结果，说明该格式
+问题不是迁移独有；并不表示在线任务通过。诊断为 `baseline_duplicate_replay.json`。
+最新全量193项15.578秒通过，迁移优化模式13项通过；运行源码与此前Docker验收一致。
+SQLite资源警告经分配追踪定位到既有 `tests/test_human.py:144` 的legacy数据库测试夹具，
+不是图运行时的连接未关闭；诊断见 `resource_diagnostic.log`。
