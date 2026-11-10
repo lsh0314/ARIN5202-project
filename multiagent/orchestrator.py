@@ -13,6 +13,8 @@ from .chat import ROLES, TaskResult, Turn
 from .filetools import tool_source
 from .memory import SQLiteRoleMemory
 from .sandbox import ExecutionSession
+from .source_validation import PythonSourceError, check_python, tool_content
+from .results import NumericContract, NumericReport
 
 
 class ProtocolError(ValueError):
@@ -23,11 +25,15 @@ class TaskRejected(ProtocolError):
     """Explicit refusal to accept a role task; other failures remain fatal."""
 
 
+class DuplicateJSONField(ValueError):
+    pass
+
+
 def _unique_json_object(pairs):
     value = {}
     for key, item in pairs:
         if key in value:
-            raise ValueError('Duplicate JSON field')
+            raise DuplicateJSONField('Duplicate JSON field')
         value[key] = item
     return value
 
@@ -56,12 +62,54 @@ TEXT_SCHEMA = {'type': 'string', 'minLength': 1, 'maxLength': 24000}
 ACCEPTANCE_SCHEMA = object_schema({'accept': {'type': 'boolean'}, 'reason': TEXT_SCHEMA})
 
 
+def _tool_response_schema(operation, lines=False):
+    properties = {
+        'action': {'type': 'string', 'enum': ['tool']},
+        'operation': {'type': 'string', 'enum': [operation]},
+        'path': TEXT_SCHEMA,
+        'content': ({'type': 'string', 'maxLength': 24000}
+                    if operation in ('create', 'update') else {'type': 'null'})}
+    if lines:
+        del properties['content']
+        properties['lines'] = {'type': 'array', 'maxItems': 24001,
+                               'items': {'type': 'string', 'pattern': r'^[^\r\n]*$'}}
+    return object_schema(properties)
+
+
+def _duplicate_tool_retry_schema(raw):
+    """Inspect pairs only to constrain a NEW reply; never repair executable data.
+
+    No first/last-wins dict decoding: ambiguous action/operation cannot select a
+    schema. Nested objects remain distinguishable from arrays and root fields.
+    The next reply still passes the normal duplicate, authority and tool checks.
+    """
+    class ObjectPairs(list):
+        pass
+
+    try:
+        pairs = json.loads(raw, object_pairs_hook=ObjectPairs,
+                           parse_constant=_reject_json_constant)
+    except ValueError:
+        # Strict decoding may have noticed a duplicate before trailing syntax
+        # errors. Diagnostic inspection must not bypass the normal retry path.
+        return None
+    if not isinstance(pairs, ObjectPairs):
+        return None
+    actions = [v for k, v in pairs if k == 'action']
+    operations = [v for k, v in pairs if k == 'operation']
+    if (actions != ['tool'] or len(operations) != 1
+            or operations[0] not in ('create', 'read', 'update', 'delete', 'run', 'test')
+            or sum(k == 'content' for k, _ in pairs) < 2):
+        return None
+    return _tool_response_schema(operations[0], lines=operations[0] in ('create', 'update'))
+
+
 from .graph_runtime import GraphRuntimeMixin
 
 
 class Orchestrator(GraphRuntimeMixin):
     def __init__(self, client, run_log, execution_factory: ExecutionFactory = ExecutionSession,
-                 max_steps=32, max_depth=3, on_event=None):
+                 max_steps=32, max_depth=3, on_event=None, result_contract=None):
         if max_steps < 1 or max_depth < 0:
             raise ValueError('Invalid orchestration limits')
         self.client, self.log = client, run_log
@@ -69,6 +117,8 @@ class Orchestrator(GraphRuntimeMixin):
         self.execution_factory = execution_factory
         self.max_steps, self.max_depth = max_steps, max_depth
         self.on_event = on_event
+        self.result_contract = (NumericContract.model_validate(result_contract).model_dump()
+                                if result_contract is not None else None)
         self.roles = {r.id: r for r in ROLES}
         self.events = []
         self.steps = 0
@@ -115,6 +165,15 @@ class Orchestrator(GraphRuntimeMixin):
                 # Regenerate an otherwise valid action with excess fields under
                 # a simple strict schema. Projection is validation only, never execution.
                 repair_hint = ''
+                if schema is None and validator is not None and isinstance(exc, DuplicateJSONField):
+                    schema = _duplicate_tool_retry_schema(candidate)
+                    if schema is not None:
+                        repair_hint = ('\n上次响应包含重复 content，所有冲突值均未采用。'
+                                       '重新生成完整工具响应，每个字段仅出现一次；'
+                                       '本次有效字段及类型以提供的 JSON Schema 为准。')
+                if isinstance(exc, PythonSourceError) and isinstance(value, dict):
+                    schema = _tool_response_schema(value['operation'], lines=True)
+                    repair_hint = '\n源码未写入。按编译器错误修正，使用 lines 数组表示逐行源码，保留缩进。'
                 kind = value.get('action') if isinstance(value, dict) else None
                 required = (('action', 'to', 'goal') if kind == 'delegate' else
                             ('action', 'operation', 'path', 'content') if kind == 'tool' else ())
@@ -123,6 +182,9 @@ class Orchestrator(GraphRuntimeMixin):
                     intended = {key: value[key] for key in required}
                     try:
                         validator(intended)
+                    except PythonSourceError as source_error:
+                        schema = _tool_response_schema(intended['operation'], lines=True)
+                        repair_hint = '\n%s。重新生成 lines 数组，保留每行缩进；不添加额外字段。' % source_error
                     except (ValueError, TypeError):
                         pass
                     else:
@@ -135,14 +197,12 @@ class Orchestrator(GraphRuntimeMixin):
                                            'content 仅属于 tool；delegate 禁止 content，即使值为 null 也禁止。')
                         else:
                             operation = intended['operation']
-                            schema = object_schema({
-                                'action': {'type': 'string', 'enum': ['tool']},
-                                'operation': {'type': 'string', 'enum': [operation]},
-                                'path': TEXT_SCHEMA,
-                                'content': ({'type': 'string', 'maxLength': 24000}
-                                            if operation in ('create', 'update') else {'type': 'null'})})
+                            schema = _tool_response_schema(operation, lines=(
+                                operation in ('create', 'update') and PurePosixPath(intended['path']).suffix == '.py'))
                             repair_hint = ('\n本次只重新生成已选择的工具行动：顶层恰好为 action、operation、path、content。'
                                            '删除 content_type、content_note 等额外字段，不改成委派或下一步行动。')
+                            if 'lines' in schema['properties']:
+                                repair_hint = '\n源码改用 lines 数组逐行生成；顶层字段为 action、operation、path、lines，不添加其他字段。'
                 messages.extend([{'role': 'assistant', 'content': raw},
                                  {'role': 'user', 'content': '响应校验失败：%s。没有执行该行动，也没有创建子任务。允许角色仅为 %s。只纠正本次响应，不提前执行下一阶段；不要把对象包在 action 中，不要复制上下文字段。当前阶段要求再次列出如下：\n%s\n请依据真实上下文重新判断并返回符合上述协议的单个 JSON 对象，不添加其他字段或对象。' % (exc, ', '.join(self.roles), instruction) + repair_hint}])
                 continue
@@ -190,14 +250,17 @@ class Orchestrator(GraphRuntimeMixin):
     def validate_action(self, value, role, depth, ancestors, evidence):
         kind = value.get('action')
         if kind == 'tool':
-            self.fields(value, ('action', 'operation', 'path', 'content'))
+            self.fields(value, ('action', 'operation', 'path', 'lines' if 'lines' in value else 'content'))
             path = self.text(value['path'])
+            content = tool_content(value)
             if PurePosixPath(path).suffix not in ('.py', '.md', '.txt'):
                 raise ProtocolError('仅支持 .py/.md/.txt 文件。')
             if value['operation'] in ('create', 'update'):
-                self.file_content(value['content'])
+                self.file_content(content)
             # Validate relative paths and operation arguments before any execution.
-            tool_source(value['operation'], path, value['content'])
+            tool_source(value['operation'], path, content)
+            if value['operation'] in ('create', 'update') and PurePosixPath(path).suffix == '.py':
+                check_python(content, path)
         elif kind == 'delegate':
             self.fields(value, ('action', 'to', 'goal'))
             target = self.known_role(value['to'])
@@ -205,8 +268,11 @@ class Orchestrator(GraphRuntimeMixin):
             if target == role or target in ancestors or depth >= self.max_depth:
                 raise ProtocolError('不能转派给自己、回派委派链中的角色或超过深度上限。')
         elif kind == 'finish':
-            self.fields(value, ('action', 'text', 'evidence_ids'))
-            self.text(value['text'])
+            self.fields(value, ('action', 'report' if 'report' in value else 'text', 'evidence_ids'))
+            if 'report' in value:
+                NumericReport.model_validate(value['report'])
+            else:
+                self.text(value['text'])
             ids = value['evidence_ids']
             if not isinstance(ids, list) or any(not isinstance(i, str) or i not in evidence for i in ids):
                 raise ProtocolError('交付引用了不存在或无权访问的工具结果。当前可引用编号仅为 %s；没有可用证据时必须用 evidence_ids=[]。未执行的计划或失败行动不是证据。' % json.dumps(list(evidence), ensure_ascii=False))
@@ -341,7 +407,10 @@ latest_tool_result 是最近一次可信工具结果，history 是已执行历�
 每次按最新结果推进：create 成功后文件已存在，不能再 create 同一文件；FileExistsError 后应按需 read/update 或使用已有结果。
 同一文件 read 已成功且没有写入或执行改变文件状态时，直接使用已有内容，不反复读取。必要文件修改后可复读，修正后可重测。
 获得所需运行/测试结果后及时 finish；不为重复确认而耗尽预算。
-数值核对的最终 text 不适用文本比较的标签规则：不要添加【原文明示】等标签，不补写偏差百分比，不重复声称判断。只写一段简洁摘要，直接给出实际合计、平均和对声称的判断，不重复展开测试说明、代码变量或原声称；工具详情由 evidence_ids 提供。仅当声称确实错误时使用“合计N人，平均N人，声称M人错误。”这类完整直接判断，N/M 须替换为本次真实数值。勿用否定套叠或含糊判断；未知原因不编造。
+数值交付支持 {"action":"finish","report":{...},"evidence_ids":[...]}，与 text 互斥。有 result_contract 时必须用 report，遵循上下文 report_schema 的字段结构。
+report.version 为 numeric-v1；metrics 每项为 name、evidence_id、field、unit，引用本次真实 run 输出的字段，不重新填写计算值；comparisons 每项为 metric、claimed、source_quote（当前目标中的原文片段）。判断和差额由程序计算，不添加 verdict、difference 或自由文本。没有原声称时 comparisons=[]。
+数值证据 stdout 使用一个 JSON 对象，或每行唯一 name=number；不要在这些机器字段外混入解释文字。仍须实际计算和测试，不能把用户的原声称直接当作计算结果。程序会从已授权且已选择的真实 run 证据读取字段，用户最终收到 Markdown/纯文本。
+Python create/update 也支持用 lines 字符串数组代替 content，每项是完整一行（保留缩进，不含换行符），程序用真实换行连接。lines 与 content 互斥；写入前编译检查，语法错误会给出行列位置，不能把预检当成真实 test 成功。
 失败工具可修复后再试，不得把失败当成功；转派或行动次数有上限。所有文件只存活于本次任务。
 覆盖、删除仅限本次任务的临时产物；不能操作已有用户产物，也不能搜索或远端推送。
 '''

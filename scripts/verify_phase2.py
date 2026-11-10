@@ -18,7 +18,7 @@ from multiagent.runlog import SQLiteRunLog
 from multiagent.sandbox import ExecutionSession
 from scripts.verify_delegation import (
     DATA_GOAL, TEXT_GOAL, check_fixture_numbers, check_fixture_summary, validate,
-    require,
+    require, NUMERIC_CONTRACT, check_numeric_delivery,
 )
 
 
@@ -84,6 +84,23 @@ class JointClient:
         action = next(self.actions)
         context = json.loads(messages[1]['content'])
         return json.dumps(action(context) if callable(action) else action, ensure_ascii=False)
+
+
+class NumericJointClient(JointClient):
+    """Same controlled tool sequence, exercising the typed final delivery."""
+    def complete(self, messages):
+        raw = super().complete(messages)
+        action = json.loads(raw)
+        context = json.loads(messages[1]['content'])
+        if action.get('action') == 'finish' and context.get('result_contract'):
+            source = next(key for delivery in context['history'] if 'delegated_task' in delivery
+                          for key, evidence in delivery['evidence'].items() if evidence['operation'] == 'run')
+            return json.dumps(dict(action='finish', evidence_ids=[source], report={
+                'version':'numeric-v1',
+                'metrics':[dict(name=name, field=name, evidence_id=source, unit='人')
+                           for name in ('total','average')],
+                'comparisons':[dict(metric='total', claimed=48, source_quote='有人声称合计48人')]}))
+        return raw
 
 
 def validate_joint(events, log):
@@ -223,7 +240,7 @@ def validate_joint(events, log):
     return final
 
 
-def run_data_acceptance(client, log, execution_factory: ExecutionFactory = ExecutionSession):
+def run_data_acceptance(client, log, execution_factory: ExecutionFactory = ExecutionSession, result_contract=None):
     @contextmanager
     def checked_execution(**kwargs):
         with execution_factory(**kwargs) as execution:
@@ -275,7 +292,7 @@ def run_data_acceptance(client, log, execution_factory: ExecutionFactory = Execu
                             'Lead can directly read source file or isolation probe failed differently')
             finally:
                 execution.root_task_id = previous
-    runner = Orchestrator(client, log, checked_execution, max_steps=48)
+    runner = Orchestrator(client, log, checked_execution, max_steps=48, result_contract=result_contract)
     turn = runner.run(DATA_GOAL)
     return turn, runner
 
@@ -459,7 +476,7 @@ def verify_live(log):
     traces = []
     for name, goal in (('data', DATA_GOAL), ('text', TEXT_GOAL)):
         if name == 'data':
-            turn, runner = run_data_acceptance(HKGAIClient(), log)
+            turn, runner = run_data_acceptance(HKGAIClient(), log, result_contract=NUMERIC_CONTRACT)
         else:
             runner = Orchestrator(HKGAIClient(), log, max_steps=48)
             turn = runner.run(goal)
@@ -467,7 +484,7 @@ def verify_live(log):
         save_runs(log, turn.task_id, log.path.parent / (name + '_runs.json'))
         require(turn.status == 'succeeded', 'Live task failed: %r' % (turn,))
         traces.append(runner.events)
-    validate(*traces)
+    validate(*traces, require_structured=True)
     validate_joint(traces[0], log)
     print('PASS: live phase 2 checks; text quality and input-check semantics need human review')
 
@@ -500,6 +517,12 @@ def main():
         subprocess.run([sys.executable, '-B', str(Path(__file__).with_name('verify_memory.py'))],
                        check=True)
         verify_joint(log)
+        numeric_log = SQLiteRunLog(Path(directory) / 'numeric.sqlite3')
+        turn, runner = run_data_acceptance(NumericJointClient(), numeric_log, result_contract=NUMERIC_CONTRACT)
+        require(turn.status == 'succeeded', str(turn))
+        final = validate_joint(runner.events, numeric_log)
+        check_numeric_delivery(final)
+        print('PASS: structured numeric delivery with real cross-role evidence', turn.task_id)
         print('PASS: controlled Docker joint wiring; model autonomy NOT evaluated')
 
 

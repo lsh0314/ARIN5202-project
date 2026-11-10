@@ -33,6 +33,10 @@ for candidate in (path, *path.parents):
         break
     if candidate.is_symlink():
         raise ValueError('Symlink paths are forbidden')
+if operation in ('create', 'update') and path.suffix == '.py':
+    # Validate with the real Docker interpreter before touching the old file.
+    # Compiling never executes code and is not a successful test record.
+    compile(content, filename, 'exec', dont_inherit=True)
 if operation == 'create':
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('x', encoding='utf-8') as output:

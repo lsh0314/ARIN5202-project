@@ -24,6 +24,12 @@ def verify(session, log):
     source = 'def add(a, b):\n    return a - b\n'
     call(role, 'create', 'calc.py', source)
     call(role, 'read', 'calc.py', evidence=source)
+    call(role, 'update', 'calc.py', 'def broken(:', expected='failed', evidence='SyntaxError')
+    unchanged = call(role, 'read', 'calc.py')
+    if unchanged.stdout != source:
+        raise AssertionError('Syntax preflight changed the existing source')
+    call(role, 'create', 'invalid.py', 'return 1', expected='failed', evidence='SyntaxError')
+    call(role, 'read', 'invalid.py', expected='failed', evidence='FileNotFoundError')
     call(role, 'create', 'test_calc.py', 'from calc import add\nassert add(2, 3) == 5\n')
     call(role, 'test', 'test_calc.py', expected='failed', evidence='AssertionError')
     call(role, 'update', 'calc.py', source.replace('a - b', 'a + b'))

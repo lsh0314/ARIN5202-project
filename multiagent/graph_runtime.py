@@ -18,6 +18,8 @@ from langgraph.types import Command, interrupt
 from .chat import TaskResult, Turn
 from .graph_prompts import ACCEPT, HUMAN_ACTIONS, PLAIN_ACCEPT
 from .human import ApprovalPreviewChanged, HumanStateError, canonical, digest
+from .results import NumericReport, validate_report, render_report
+from .source_validation import tool_content
 
 
 class GraphState(TypedDict):
@@ -110,6 +112,7 @@ class GraphRuntimeMixin:
                       'frames': [], 'events': self.events, 'steps': 0,
                       'max_steps': self.max_steps, 'max_depth': self.max_depth,
                       'human_enabled': self.human_enabled}
+        self.state['result_contract'] = self.result_contract
         self.log.start(root, None, 'orchestrator')
         self.event('started', root, 'orchestrator', goal=goal)
         try:
@@ -196,6 +199,12 @@ class GraphRuntimeMixin:
         from .orchestrator import ACTION_PROTOCOL
         frame = self.state['frames'][-1]
         frame['context']['available_evidence_ids'] = list(frame['evidence'])
+        contract = self.state.get('result_contract')
+        if contract is not None:
+            frame['context']['numeric_evidence_format'] = 'A JSON object, or unique name=number lines, from a real run. Not prose.'
+            if frame['recipient'] == 'human':
+                frame['context']['result_contract'] = contract
+                frame['context']['report_schema'] = NumericReport.model_json_schema()
         if self.human_enabled:
             frame['context']['critical_tools'] = list(self.gateway.adapters)
         self.state['action'] = self.ask(frame['role'], frame['task_id'],
@@ -219,6 +228,12 @@ class GraphRuntimeMixin:
                 self.file_content(value['content'])
             return
         self.validate_action(value, frame['role'], len(frame['ancestors']), tuple(frame['ancestors']), frame['evidence'])
+        if kind == 'finish':
+            contract = self.state.get('result_contract') if frame['recipient'] == 'human' else None
+            if contract is not None and 'report' not in value:
+                raise ProtocolError('result_contract requires finish.report instead of free-form text; use report_schema in context')
+            if 'report' in value:
+                validate_report(value['report'], frame['evidence'], value['evidence_ids'], frame['goal'], contract, frame['role'])
         if kind == 'finish' and frame['unresolved_rejections']:
             raise ProtocolError('仍有未恢复的拒单。修订后重新委派取得成功交付，或用 fail 结束。')
         if kind == 'finish' and frame['recipient'] == 'human':
@@ -226,7 +241,7 @@ class GraphRuntimeMixin:
             if runs and not runs.intersection(value['evidence_ids']):
                 raise ProtocolError('最终 evidence_ids 必须引用子角色交付的真实 run 结果。')
         if kind == 'tool' and value['operation'] in ('create', 'read'):
-            key = canonical([value['operation'], value['path'], value['content'], frame['revision']])
+            key = canonical([value['operation'], value['path'], tool_content(value), frame['revision']])
             if key in frame['observed']:
                 raise ProtocolError('文件状态未改变，不重复执行；请使用已有结果或修改后继续。')
 
@@ -269,13 +284,17 @@ class GraphRuntimeMixin:
         from .orchestrator import ProtocolError
         frame, action = self.state['frames'][-1], self.state['action']
         selected = {key: frame['evidence'][key] for key in action['evidence_ids']}
+        answer = (render_report(validate_report(action['report'], frame['evidence'], action['evidence_ids'],
+                  frame['goal'], self.state.get('result_contract') if frame['recipient'] == 'human' else None, frame['role']))
+                  if 'report' in action else action['text'])
+        metadata = {'report': action['report']} if 'report' in action else {}
         self.log.finish(frame['task_id'], 'succeeded')
         self.event('finished', frame['task_id'], frame['role'], recipient=frame['recipient'],
-                   text=action['text'], evidence=selected)
+                   text=answer, evidence=selected, **metadata)
         self.state['frames'].pop()
         if not self.state['frames']:
             self._close_workspace()
-            text = action['text']
+            text = answer
             if selected:
                 text += '\n\n实际工具输出（原样）：\n' + json.dumps(selected, ensure_ascii=False, indent=2)
             self.state['result'] = dict(root=self.state['root_id'], task=frame['task_id'],
@@ -286,9 +305,9 @@ class GraphRuntimeMixin:
             raise ProtocolError('Restored parent/child delivery mismatch')
         parent['evidence'].update(selected)
         parent['context']['history'].append({'delegated_task': frame['task_id'], 'sender': frame['role'],
-                                            'text': action['text'], 'evidence': selected})
+                                            'text': answer, 'evidence': selected})
         self.event('delivered', frame['task_id'], frame['role'], recipient=parent['role'],
-                   text=action['text'], evidence=selected)
+                   text=answer, evidence=selected)
         if parent['unresolved_rejections']:
             self.event('delegation_recovered', parent['task_id'], parent['role'],
                 rejected_task_ids=list(parent['unresolved_rejections']), replacement_task_id=frame['task_id'])
@@ -409,7 +428,7 @@ class GraphRuntimeMixin:
         previous = self.execution.root_task_id
         self.execution.root_task_id = task
         try:
-            turn = self.execution.call_tool(role, action['operation'], action['path'], action['content'])
+            turn = self.execution.call_tool(role, action['operation'], action['path'], tool_content(action))
         finally:
             self.execution.root_task_id = previous
         result, = turn.results
@@ -425,7 +444,7 @@ class GraphRuntimeMixin:
                 action['operation'] in ('run', 'test')):
             frame['revision'] += 1
         recent = {'action': action, 'result_id': result.task_id, 'status': result.status, 'output': result.content}
-        key = canonical([action['operation'], action['path'], action['content'], frame['revision']])
+        key = canonical([action['operation'], action['path'], tool_content(action), frame['revision']])
         frame['observed'][key] = recent
         frame['context']['history'].append(recent)
         frame['context']['latest_tool_result'] = recent
