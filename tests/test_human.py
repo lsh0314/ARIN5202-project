@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 import tempfile
 import unittest
@@ -141,7 +142,7 @@ class HumanTests(unittest.TestCase):
     def test_legacy_migration_preserves_tree_and_foreign_keys(self):
         import sqlite3
         legacy = self.path.parent / 'legacy.db'
-        with sqlite3.connect(legacy) as c:
+        with closing(sqlite3.connect(legacy)) as c, c:
             c.executescript("""CREATE TABLE task_runs (
                 task_id TEXT PRIMARY KEY, parent_task_id TEXT REFERENCES task_runs(task_id),
                 owner TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT,

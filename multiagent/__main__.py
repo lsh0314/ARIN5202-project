@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from .chat import ChatSession, ROLES
 from .hkgai import HKGAIClient, ModelError, load_env
+from .runtime import configure_utf8_stdio
 from .runlog import SQLiteRunLog
 from .sandbox import ExecutionSession
 from .orchestrator import Orchestrator
@@ -36,6 +37,7 @@ def display(turn):
 
 
 def run_task(client, goal=None, *, human=False, request_id=None, decision=None, answer=None, timeout=300, verification_policy=None):
+    configure_utf8_stdio()
     def progress(event):
         print('[%s] %s | %s' % (event['kind'], event['role'], event['task_id']), flush=True)
     try:
@@ -112,6 +114,7 @@ def run_group_script(session, message, script):
 
 
 def main(argv=None):
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(description='ARIN5202 HKGAI 对话与沙箱入口')
     parser.add_argument('--message', help='发送单条消息后退出')
     parser.add_argument('--to', choices=[r.id for r in ROLES], help='指定私聊角色；省略则群聊')

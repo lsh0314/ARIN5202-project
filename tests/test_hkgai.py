@@ -12,6 +12,14 @@ from multiagent.chat import ChatSession
 from multiagent.hkgai import HKGAIClient, ModelError, NoRedirect, load_env
 
 
+def isolated_environment(**values):
+    # Isolate application configuration, not OS variables required by Windows TLS.
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.upper().startswith('HKGAI_')}
+    environment.update(values)
+    return patch.dict(os.environ, environment, clear=True)
+
+
 class AdapterTests(unittest.TestCase):
     def test_integration_keeps_course_host_and_standard_https_port_only(self):
         for base in ('https://studio-api.hkchat.app/models', 'https://api1.hkgai.net:8443',
@@ -99,7 +107,7 @@ class AdapterTests(unittest.TestCase):
     def test_utf8_bom_configuration_loads_first_key_and_environment_still_wins(self):
         for configured in (False, True):
             with self.subTest(environment_key=configured), \
-                    patch.dict(os.environ, {}, clear=True), \
+                    isolated_environment(), \
                     tempfile.TemporaryDirectory() as directory:
                 if configured:
                     os.environ['HKGAI_API_KEY'] = 'environment-key'
@@ -127,7 +135,7 @@ class AdapterTests(unittest.TestCase):
 
 
     def setUp(self):
-        self.env = patch.dict(os.environ, {'HKGAI_API_KEY': 'test-secret'}, clear=True)
+        self.env = isolated_environment(HKGAI_API_KEY='test-secret')
         self.env.start()
         self.addCleanup(self.env.stop)
 
