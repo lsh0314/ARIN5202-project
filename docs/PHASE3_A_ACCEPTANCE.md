@@ -290,7 +290,7 @@ worktree；没有新建远端仓库、重写作者历史、合并或推送。当
   文档与用户交付仍是 Markdown/纯文本；实际搜索与 GitHub 推送仍留给 B。
 
 锁定依赖：LangGraph 1.2.20、langgraph-checkpoint-sqlite 3.1.3，宿主 CPython 3.14.7。
-`uv.lock` 引入更多框架间接依赖。运行代码总行数由约 2100 变为 2135（含新图及提示模块），
+`uv.lock` 引入更多框架间接依赖。运行代码总行数由约 2100 变为 2146（含新图及提示模块），
 收益是移除两套自建调度路径、采用已有检查点机制，**不是显著减少代码或保证模型答案正确**。
 图会在每个节点保存包含当前上下文的快照，因此带来额外数据库体积和少量本地执行开销。
 
@@ -300,9 +300,9 @@ worktree；没有新建远端仓库、重写作者历史、合并或推送。当
 
 | 检查 | 结果 | 证据 |
 | --- | --- | --- |
-| 全量离线 | 原180项未改动＋新增13项，193项通过 | `offline.log`、`offline.exit` |
+| 全量离线 | 原180项未改动＋新增14项，194项通过 | `offline.log`、`offline.exit` |
 | 人工审批/恢复优化模式 | 26项通过，退出0 | `human_optimized.log` |
-| 迁移专用优化模式 | 13项通过，退出0 | `graph_optimized.log` |
+| 迁移专用优化模式 | 14项通过，退出0 | `graph_optimized.log` |
 | 既有并发轨迹/挂载优化模式 | 2项通过，退出0 | `reaudit_optimized.log` |
 | 真实Docker跨进程恢复、批准、缺卷和挂载竞态 | PASS，退出0 | `human_docker.log`、`human_docker/` |
 | 第二轮真实Docker受控联合验收 | PASS，退出0；不代表模型自主性在线通过 | `phase2_controlled.log`、`phase2_controlled/` |
@@ -330,6 +330,63 @@ worktree；没有新建远端仓库、重写作者历史、合并或推送。当
 重复 `content` 原始 JSON 已固化到 `test_langgraph_runtime.py`；普通和人工模式均在两次
 校验失败后停止，相关工具执行零次。只读回放原基线 `865dd07` 也得到相同结果，说明该格式
 问题不是迁移独有；并不表示在线任务通过。诊断为 `baseline_duplicate_replay.json`。
-最新全量193项15.578秒通过，迁移优化模式13项通过；运行源码与此前Docker验收一致。
+追加该回归时，全量193项15.578秒通过，迁移优化模式13项通过；当时运行源码与此前Docker验收一致。最终状态见下方异常收尾修复。
 SQLite资源警告经分配追踪定位到既有 `tests/test_human.py:144` 的legacy数据库测试夹具，
 不是图运行时的连接未关闭；诊断见 `resource_diagnostic.log`。
+
+### LangGraph 独立在线复验：正式第二轮尚未完整通过
+
+本次使用原课程 `api1.hkgai.net`、`t2_hkgai-v3_fp8_1m_e7` 和真实 Docker，所有在线运行均使用新数据库。
+运行源码冻结于 `730ef74`；`0f942ac` 仅追加实测响应回归与文档。各目录 `source_manifest.json`
+记录源码摘要，运行结束核对未改变。原主目录与历史失败证据未修改。
+
+**正式第二轮完整命令退出码1，不得报告完整通过。** 证据：
+`evidence/langgraph_phase2_live_2026-11-10_01/`，保留 `run.log`、`run.exit`、三阶段轨迹及SQLite。
+
+| 阶段 | 根任务 | 结果 |
+| --- | --- | --- |
+| 缺输入 | `e0e8f764-ca2e-4ebc-8904-d5bdf3bf614e` | 预期failed，缺输入经验检查通过 |
+| 补齐输入 | `5a60a0a1-8b2e-4558-a4b9-b98ba676c808` | succeeded，本段检查通过 |
+| 重启经验 | `49cb1628-0018-42ff-a996-d4c252b6ad78` | failed，两次响应出现重复content字段，未执行非法行动 |
+| 数据、文本及最终联合判定 | — | 完整命令未执行到这些阶段 |
+
+原版 `865dd07` 对同两条原始响应亦在普通/人工模式安全失败，工具执行零次；对照见
+`evidence/langgraph_migration_2026-11-10/baseline_duplicate_replay.json`。
+这证明此具体拒绝行为并非LangGraph迁移新增；也说明框架迁移没有消除模型协议输出问题。
+没有加重试次数、放宽重复键校验或通过重复整轮运行挑选PASS。
+
+**CLI澄清、退出与重启恢复在线通过。** 证据：`evidence/langgraph_cli_live_2026-11-10_01/`。
+三个独立CLI进程退出码依次为2（正常waiting）、0（pending）、0（answer后完成）。根任务始终为
+`941ba12c-22c8-4ffa-8112-267e877957be`，请求 `03e358a7-d732-41d0-a7aa-e894d48fb7da`。
+答复提供4、9、14，analyst与reviewer真实run均输出total=27、average=9.0，最终摘要一致；
+`review.json` 保存复核结论，`events.json` 和 `traces/` 保留人工答复、委派及完成事件。
+
+**另行数据/文本诊断通过，但不替代完整验收。**
+证据：`evidence/langgraph_data_text_diagnostic_2026-11-10_01/`。
+数据根 `8ece7126-7181-4bc9-a3ca-e12f37c4acd9`，文本根
+`63605cd3-1093-40f3-8bcd-6b393b93a0c0`；两题均succeeded，原 `validate()` 与
+`validate_joint()` 均通过。数据45/15及否定48与真实输出一致；文本未将B独有的评价真实
+归为共同关切，推断和兼容建议有边界；人工复核见 `manual_review.md`。
+
+这些结果验证了迁移后的多项功能，但正式第二轮仍有协议输出失败。当前分支不合并、不推送，
+旧版本保留。框架迁移不能代替后续对输出协议和验收设计的改进。
+
+### 在线复验后的迁移异常收尾修复
+
+本地提交 `1d6d4ba` 修复一项迁移引入的状态不一致：人工拒绝或超时已经落库、资源已清理后，
+若LangGraph最终checkpoint保存失败，原先终端返回failed而数据库仍为rejected/timed_out。
+现在保留已生效的决定，明确追加checkpoint_error与保存失败说明，重复恢复仍被拒绝；
+未生效决定及其他普通运行错误仍按failed处理。
+
+先补回归复现两个失败子用例，原始失败证据为
+`evidence/langgraph_migration_2026-11-10/terminal_checkpoint_before.log`（退出1）。
+修后全量194项通过（13.190秒），优化human26项、graph14项、reaudit2项通过；
+真实Docker重新验收退出0，证据 `human_docker_final.log`、`human_docker_final/`。
+最终第二轮受控联合验收亦退出0，见 `phase2_controlled_final.log`；新经验链路根任务依次为
+`8b6475e3-eb85-4429-9c02-c2fc250f4a44`、`0579a0d6-475f-4865-afe8-8bdb36b06a0e`、
+`00a2dc71-5daa-44f6-8ff3-268c470ea18f`。最终源码与环境摘要见 `environment_final.json`。
+运行代码最终2146行，较基线增加46行；不是依靠代码数量减少证明迁移质量。
+
+上方在线结果来自修复前冻结版本，未在这个异常收尾修复后重新调用模型；修复针对保存失败
+后的拒绝/超时返回状态，正常在线路径未改。正式第二轮的重复字段失败仍未解决，不能把本地
+回归通过或独立在线诊断拼接为正式完整通过。所有提交仅保存在本地重构分支。
