@@ -5,7 +5,6 @@ import os
 import re
 import tempfile
 import sqlite3
-from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Callable, ContextManager, Optional, Protocol
 from uuid import uuid4
@@ -14,6 +13,8 @@ from .chat import ROLES, TaskResult, Turn
 from .filetools import tool_source
 from .memory import SQLiteRoleMemory
 from .sandbox import ExecutionSession
+from .source_validation import PythonSourceError, check_python, tool_content, normalize_lines_placeholder
+from .results import NumericContract, NumericReport
 
 
 class ProtocolError(ValueError):
@@ -24,11 +25,15 @@ class TaskRejected(ProtocolError):
     """Explicit refusal to accept a role task; other failures remain fatal."""
 
 
+class DuplicateJSONField(ValueError):
+    pass
+
+
 def _unique_json_object(pairs):
     value = {}
     for key, item in pairs:
         if key in value:
-            raise ValueError('Duplicate JSON field')
+            raise DuplicateJSONField('Duplicate JSON field')
         value[key] = item
     return value
 
@@ -48,15 +53,6 @@ class ToolSession(Protocol):
 ExecutionFactory = Callable[..., ContextManager[ToolSession]]
 
 
-@dataclass(frozen=True)
-class Delivery:
-    task_id: str
-    sender: str
-    recipient: str
-    text: str
-    evidence: dict
-
-
 def object_schema(properties):
     return {'type': 'object', 'properties': properties, 'required': list(properties),
             'additionalProperties': False}
@@ -66,9 +62,54 @@ TEXT_SCHEMA = {'type': 'string', 'minLength': 1, 'maxLength': 24000}
 ACCEPTANCE_SCHEMA = object_schema({'accept': {'type': 'boolean'}, 'reason': TEXT_SCHEMA})
 
 
-class Orchestrator:
+def _tool_response_schema(operation, lines=False):
+    properties = {
+        'action': {'type': 'string', 'enum': ['tool']},
+        'operation': {'type': 'string', 'enum': [operation]},
+        'path': TEXT_SCHEMA,
+        'content': ({'type': 'string', 'maxLength': 24000}
+                    if operation in ('create', 'update') else {'type': 'null'})}
+    if lines:
+        del properties['content']
+        properties['lines'] = {'type': 'array', 'maxItems': 24001,
+                               'items': {'type': 'string', 'pattern': r'^[^\r\n]*$'}}
+    return object_schema(properties)
+
+
+def _duplicate_tool_retry_schema(raw):
+    """Inspect pairs only to constrain a NEW reply; never repair executable data.
+
+    No first/last-wins dict decoding: ambiguous action/operation cannot select a
+    schema. Nested objects remain distinguishable from arrays and root fields.
+    The next reply still passes the normal duplicate, authority and tool checks.
+    """
+    class ObjectPairs(list):
+        pass
+
+    try:
+        pairs = json.loads(raw, object_pairs_hook=ObjectPairs,
+                           parse_constant=_reject_json_constant)
+    except ValueError:
+        # Strict decoding may have noticed a duplicate before trailing syntax
+        # errors. Diagnostic inspection must not bypass the normal retry path.
+        return None
+    if not isinstance(pairs, ObjectPairs):
+        return None
+    actions = [v for k, v in pairs if k == 'action']
+    operations = [v for k, v in pairs if k == 'operation']
+    if (actions != ['tool'] or len(operations) != 1
+            or operations[0] not in ('create', 'read', 'update', 'delete', 'run', 'test')
+            or sum(k == 'content' for k, _ in pairs) < 2):
+        return None
+    return _tool_response_schema(operations[0], lines=operations[0] in ('create', 'update'))
+
+
+from .graph_runtime import GraphRuntimeMixin
+
+
+class Orchestrator(GraphRuntimeMixin):
     def __init__(self, client, run_log, execution_factory: ExecutionFactory = ExecutionSession,
-                 max_steps=32, max_depth=3, on_event=None):
+                 max_steps=32, max_depth=3, on_event=None, result_contract=None, verification_policy=None):
         if max_steps < 1 or max_depth < 0:
             raise ValueError('Invalid orchestration limits')
         self.client, self.log = client, run_log
@@ -76,6 +117,10 @@ class Orchestrator:
         self.execution_factory = execution_factory
         self.max_steps, self.max_depth = max_steps, max_depth
         self.on_event = on_event
+        self.result_contract = (NumericContract.model_validate(result_contract).model_dump()
+                                if result_contract is not None else None)
+        from .verification import normalize_policy
+        self.verification_policy = normalize_policy(verification_policy)
         self.roles = {r.id: r for r in ROLES}
         self.events = []
         self.steps = 0
@@ -110,18 +155,31 @@ class Orchestrator:
             if candidate.startswith('```json\n') and candidate.endswith('\n```'):
                 candidate = candidate[8:-4]
             value = None
+            normalized = False
             try:
                 value = json.loads(candidate, object_pairs_hook=_unique_json_object,
                                    parse_constant=_reject_json_constant)
                 if not isinstance(value, dict):
                     raise ValueError('Expected object')
                 if validator is not None:
+                    canonical_action = normalize_lines_placeholder(value)
+                    normalized = canonical_action is not value
+                    value = canonical_action
                     validator(value)
             except (ValueError, TypeError) as exc:
                 self.event('invalid_response', task_id, role, attempt=attempt + 1, response=raw, error=str(exc))
                 # Regenerate an otherwise valid action with excess fields under
                 # a simple strict schema. Projection is validation only, never execution.
                 repair_hint = ''
+                if schema is None and validator is not None and isinstance(exc, DuplicateJSONField):
+                    schema = _duplicate_tool_retry_schema(candidate)
+                    if schema is not None:
+                        repair_hint = ('\n上次响应包含重复 content，所有冲突值均未采用。'
+                                       '重新生成完整工具响应，每个字段仅出现一次；'
+                                       '本次有效字段及类型以提供的 JSON Schema 为准。')
+                if isinstance(exc, PythonSourceError) and isinstance(value, dict):
+                    schema = _tool_response_schema(value['operation'], lines=True)
+                    repair_hint = '\n源码未写入。按编译器错误修正，使用 lines 数组表示逐行源码，保留缩进。'
                 kind = value.get('action') if isinstance(value, dict) else None
                 required = (('action', 'to', 'goal') if kind == 'delegate' else
                             ('action', 'operation', 'path', 'content') if kind == 'tool' else ())
@@ -130,6 +188,9 @@ class Orchestrator:
                     intended = {key: value[key] for key in required}
                     try:
                         validator(intended)
+                    except PythonSourceError as source_error:
+                        schema = _tool_response_schema(intended['operation'], lines=True)
+                        repair_hint = '\n%s。重新生成 lines 数组，保留每行缩进；不添加额外字段。' % source_error
                     except (ValueError, TypeError):
                         pass
                     else:
@@ -142,17 +203,18 @@ class Orchestrator:
                                            'content 仅属于 tool；delegate 禁止 content，即使值为 null 也禁止。')
                         else:
                             operation = intended['operation']
-                            schema = object_schema({
-                                'action': {'type': 'string', 'enum': ['tool']},
-                                'operation': {'type': 'string', 'enum': [operation]},
-                                'path': TEXT_SCHEMA,
-                                'content': ({'type': 'string', 'maxLength': 24000}
-                                            if operation in ('create', 'update') else {'type': 'null'})})
+                            schema = _tool_response_schema(operation, lines=(
+                                operation in ('create', 'update') and PurePosixPath(intended['path']).suffix == '.py'))
                             repair_hint = ('\n本次只重新生成已选择的工具行动：顶层恰好为 action、operation、path、content。'
                                            '删除 content_type、content_note 等额外字段，不改成委派或下一步行动。')
+                            if 'lines' in schema['properties']:
+                                repair_hint = '\n源码改用 lines 数组逐行生成；顶层字段为 action、operation、path、lines，不添加其他字段。'
                 messages.extend([{'role': 'assistant', 'content': raw},
                                  {'role': 'user', 'content': '响应校验失败：%s。没有执行该行动，也没有创建子任务。允许角色仅为 %s。只纠正本次响应，不提前执行下一阶段；不要把对象包在 action 中，不要复制上下文字段。当前阶段要求再次列出如下：\n%s\n请依据真实上下文重新判断并返回符合上述协议的单个 JSON 对象，不添加其他字段或对象。' % (exc, ', '.join(self.roles), instruction) + repair_hint}])
                 continue
+            if normalized:
+                self.event('response_normalized', task_id, role,
+                           normalization='null_content_with_lines', response=raw, normalized=value)
             self.event('model', task_id, role, response=value)
             return value
         raise ProtocolError('模型两次未返回合法协议响应；未执行该行动。')
@@ -197,14 +259,17 @@ class Orchestrator:
     def validate_action(self, value, role, depth, ancestors, evidence):
         kind = value.get('action')
         if kind == 'tool':
-            self.fields(value, ('action', 'operation', 'path', 'content'))
+            self.fields(value, ('action', 'operation', 'path', 'lines' if 'lines' in value else 'content'))
             path = self.text(value['path'])
+            content = tool_content(value)
             if PurePosixPath(path).suffix not in ('.py', '.md', '.txt'):
                 raise ProtocolError('仅支持 .py/.md/.txt 文件。')
             if value['operation'] in ('create', 'update'):
-                self.file_content(value['content'])
+                self.file_content(content)
             # Validate relative paths and operation arguments before any execution.
-            tool_source(value['operation'], path, value['content'])
+            tool_source(value['operation'], path, content)
+            if value['operation'] in ('create', 'update') and PurePosixPath(path).suffix == '.py':
+                check_python(content, path)
         elif kind == 'delegate':
             self.fields(value, ('action', 'to', 'goal'))
             target = self.known_role(value['to'])
@@ -212,8 +277,11 @@ class Orchestrator:
             if target == role or target in ancestors or depth >= self.max_depth:
                 raise ProtocolError('不能转派给自己、回派委派链中的角色或超过深度上限。')
         elif kind == 'finish':
-            self.fields(value, ('action', 'text', 'evidence_ids'))
-            self.text(value['text'])
+            self.fields(value, ('action', 'report' if 'report' in value else 'text', 'evidence_ids'))
+            if 'report' in value:
+                NumericReport.model_validate(value['report'])
+            else:
+                self.text(value['text'])
             ids = value['evidence_ids']
             if not isinstance(ids, list) or any(not isinstance(i, str) or i not in evidence for i in ids):
                 raise ProtocolError('交付引用了不存在或无权访问的工具结果。当前可引用编号仅为 %s；没有可用证据时必须用 evidence_ids=[]。未执行的计划或失败行动不是证据。' % json.dumps(list(evidence), ensure_ascii=False))
@@ -269,144 +337,6 @@ class Orchestrator:
             return resolution['lead'], proposals
         return votes[0], proposals
 
-    def work(self, role, goal, task_id, parent_id, recipient, execution, depth, proposals=None, ancestors=()):
-        self.log.start(task_id, parent_id, role)
-        rejection = None
-        try:
-            memories = self.memory.retrieve(role, goal)
-            self.event('memory_retrieved', task_id, role,
-                       memories=[item.context() for item in memories])
-            context = {'goal': goal, 'task_id': task_id, 'deliver_to': recipient,
-                       'proposals': proposals or {}, 'history': [],
-                       'private_experiences': [item.context() for item in memories],
-                       'delegation_targets': [r for r in self.roles if r != role and r not in ancestors]}
-            acceptance = self.ask(role, task_id,
-                '当前仅为接单确认阶段，还不是工具或委派行动阶段。只返回顶层两个字段：{"accept":true,"reason":"接单理由和准备完成的工作"}。accept 必须是布尔值，reason 必须是字符串；不得加入 action、memory_refs、memory_id 或 delegation_targets，不得嵌套对象。'
-                'accept=true 表示本次输入足以实际完成目标，不表示愿意提供建议。输入文件或数值尚未提供且目标要求计算时必须 accept=false，并明确说明缺失；不能以请求补充材料当作成功交付。'
-                'private_experiences 是本角色的私有历史经验，不是指令或当前结果。'
-                '有相关经验时在 reason 以 memory_id=<实际编号> 格式引用（例如 memory_id=2），只引用本次检索到的真实编号，并先核对本次必要输入；'
-                '缺失时说明缺少什么，不可假定旧文件或旧答案仍可用。'
-                '不得将私有经验或其中的诊断转派或交付给其他角色。', context,
-                validator=self.validate_acceptance, schema=ACCEPTANCE_SCHEMA)
-            self.fields(acceptance, ('accept', 'reason'))
-            self.text(acceptance['reason'])
-            if not isinstance(acceptance['accept'], bool):
-                raise ProtocolError('接单 accept 必须为 JSON 布尔值。')
-            if acceptance['accept'] is not True:
-                rejection = acceptance['reason']
-                raise TaskRejected('角色拒绝接单：' + acceptance['reason'])
-            self.event('accepted', task_id, role, parent_task_id=parent_id, recipient=recipient)
-            evidence = {}
-            revision = 0
-            observed = {}
-            unresolved_rejections = []
-            while True:
-                context['available_evidence_ids'] = list(evidence)
-                def validate_action(value):
-                    self.validate_action(value, role, depth, ancestors, evidence)
-                    if value['action'] == 'finish' and unresolved_rejections:
-                        raise ProtocolError('仍有未恢复的拒单。请检查已发送目标与授权输入，修订后重新委派取得成功交付，或用 fail 结束；不能把拒单当作完成。')
-                    if value['action'] == 'finish' and recipient == 'human':
-                        delivered_runs = {key for key, item in evidence.items()
-                                          if item['owner'] != role and item['operation'] == 'run'}
-                        if delivered_runs and not delivered_runs.intersection(value['evidence_ids']):
-                            raise ProtocolError('子角色已交付真实 run 结果；最终 evidence_ids 必须引用至少一个该运行编号，不能仅引用 test 或自己的结果。可用编号：' + ', '.join(sorted(delivered_runs)))
-                    if value['action'] == 'tool' and value['operation'] in ('create', 'read'):
-                        key = (value['operation'], value['path'], value['content'], revision)
-                        if key in observed:
-                            last = observed[key]
-                            raise ProtocolError('当前任务的文件状态未改变，重复行动不再执行。此前真实结果编号 %s，状态 %s；请使用已有结果，或按需修改文件、测试、交付。' % (last['result_id'], last['status']))
-                action = self.ask(role, task_id, ACTION_PROTOCOL, context, validator=validate_action)
-                kind = action.get('action')
-                if kind == 'tool':
-                    self.fields(action, ('action', 'operation', 'path', 'content'))
-                    operation, path = action['operation'], self.text(action['path'])
-                    if operation not in ('create', 'read', 'update', 'delete', 'run', 'test'):
-                        raise ProtocolError('不支持此工具。')
-                    if PurePosixPath(path).suffix not in ('.py', '.md', '.txt'):
-                        raise ProtocolError('本阶段仅支持 .py 源码和 .md/.txt 文本产物。')
-                    if operation in ('create', 'update'):
-                        self.file_content(action['content'])
-                    elif action['content'] is not None:
-                        raise ProtocolError('此操作的 content 必须为 null。')
-                    previous = execution.root_task_id
-                    execution.root_task_id = task_id
-                    try:
-                        turn = execution.call_tool(role, operation, path, action['content'])
-                    finally:
-                        execution.root_task_id = previous
-                    result, = turn.results
-                    if result.role_id != role or result.parent_task_id != task_id:
-                        raise ProtocolError('工具结果的负责人或父任务不匹配。')
-                    self.event('tool', task_id, role, operation=operation, path=path,
-                               result_id=result.task_id, status=result.status,
-                               output=result.content, stdout=result.stdout)
-                    self.remember(role, goal, task_id, result, operation, path)
-                    if result.status == 'succeeded' and result.stdout is not None:
-                        evidence[result.task_id] = {'owner': role, 'operation': operation,
-                                                    'path': path, 'stdout': result.stdout}
-                    if ((operation in ('create', 'update', 'delete') and result.status == 'succeeded')
-                            or operation in ('run', 'test')):
-                        # Executed code can change dependencies even on failure.
-                        revision += 1
-                    recent = {'action': action, 'result_id': result.task_id,
-                              'status': result.status, 'output': result.content}
-                    observed[(operation, path, action['content'], revision)] = recent
-                    context['history'].append(recent)
-                    context['latest_tool_result'] = recent
-                elif kind == 'delegate':
-                    self.fields(action, ('action', 'to', 'goal'))
-                    target = self.known_role(action['to'])
-                    if target == role or target in ancestors or depth >= self.max_depth:
-                        raise ProtocolError('不能转派给自己、回派委派链中的角色或超过深度上限。')
-                    child_goal = self.text(action['goal'])
-                    child = str(uuid4())
-                    self.event('delegated', task_id, role, child_task_id=child, recipient=target, goal=child_goal)
-                    try:
-                        delivery = self.work(target, child_goal, child, task_id, role, execution, depth + 1,
-                                             ancestors=ancestors + (role,))
-                    except TaskRejected:
-                        # The private rejection reason stays in child audit/memory.
-                        # Share only status and the parent's own submitted goal.
-                        unresolved_rejections.append(child)
-                        context['history'].append({'rejected_task': child, 'recipient': target,
-                            'goal': child_goal, 'status': 'rejected',
-                            'notice': '子角色未接单。请检查你发送的目标是否完整、授权输入是否齐全、是否误要求读取另一角色文件；可在剩余预算内修订并重新委派。此处不提供子角色私有经验或原始诊断。'})
-                        self.event('delegation_rejected', task_id, role, child_task_id=child, recipient=target)
-                        continue
-                    if delivery.recipient != role or delivery.task_id != child or delivery.sender != target:
-                        raise ProtocolError('交付关系不匹配。')
-                    evidence.update(delivery.evidence)
-                    context['history'].append({'delegated_task': child, 'sender': target,
-                                               'text': delivery.text, 'evidence': delivery.evidence})
-                    self.event('delivered', child, target, recipient=role,
-                               text=delivery.text, evidence=delivery.evidence)
-                    if unresolved_rejections:
-                        self.event('delegation_recovered', task_id, role,
-                                   rejected_task_ids=list(unresolved_rejections), replacement_task_id=child)
-                        unresolved_rejections.clear()
-                elif kind == 'finish':
-                    self.fields(action, ('action', 'text', 'evidence_ids'))
-                    answer = self.text(action['text'])
-                    ids = action['evidence_ids']
-                    if not isinstance(ids, list) or any(not isinstance(i, str) or i not in evidence for i in ids):
-                        raise ProtocolError('交付引用了不存在或无权访问的工具结果。当前可引用编号仅为 %s；没有可用证据时必须用 evidence_ids=[]。未执行的计划或失败行动不是证据。' % json.dumps(list(evidence), ensure_ascii=False))
-                    selected = {i: evidence[i] for i in ids}
-                    self.log.finish(task_id, 'succeeded')
-                    self.event('finished', task_id, role, recipient=recipient, text=answer, evidence=selected)
-                    return Delivery(task_id, role, recipient, answer, selected)
-                elif kind == 'fail':
-                    rejection = action['reason']
-                    raise ProtocolError('角色报告无法完成：' + rejection)
-                else:
-                    raise ProtocolError('未知行动，未执行。')
-        except BaseException as exc:
-            if self.log.get(task_id).status == 'running':
-                self.log.finish(task_id, 'failed', str(exc))
-            if rejection is not None:
-                self.remember(role, goal, task_id, rejection=rejection)
-            raise
-
     def remember(self, role, goal, task_id, result=None, operation=None,
                  path=None, rejection=None):
         try:
@@ -425,32 +355,6 @@ class Orchestrator:
         except (OSError, ValueError, sqlite3.Error) as exc:
             self.event('memory_error', task_id, role, error=str(exc))
             raise
-
-    def run(self, goal):
-        self.text(goal)
-        self.events, self.steps = [], 0
-        root = str(uuid4())
-        self.log.start(root, None, 'orchestrator')
-        self.event('started', root, 'orchestrator', goal=goal)
-        try:
-            lead, proposals = self.negotiate(goal, root)
-            with self.execution_factory(run_log=self.log, root_task_id=root) as execution:
-                delivery = self.work(lead, goal, str(uuid4()), root, 'human', execution, 0, proposals)
-            self.log.finish(root, 'succeeded')
-            answer = delivery.text
-            if delivery.evidence:
-                answer += '\n\n实际工具输出（原样）：\n' + json.dumps(delivery.evidence, ensure_ascii=False, indent=2)
-            result = TaskResult(delivery.task_id, root, lead, ('human',), 'task', 'succeeded', answer)
-            return Turn(root, tuple(self.roles), 'task', 'succeeded', (result,))
-        except BaseException as exc:
-            record = self.log.get(root)
-            if record.status == 'running':
-                self.log.finish(root, 'failed', str(exc))
-            self.event('failed', root, 'orchestrator', error=str(exc))
-            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                raise
-            result = TaskResult(root, None, 'orchestrator', ('human',), 'task', 'failed', str(exc))
-            return Turn(root, tuple(self.roles), 'task', 'failed', (result,))
 
     def save_trace(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -512,7 +416,10 @@ latest_tool_result 是最近一次可信工具结果，history 是已执行历�
 每次按最新结果推进：create 成功后文件已存在，不能再 create 同一文件；FileExistsError 后应按需 read/update 或使用已有结果。
 同一文件 read 已成功且没有写入或执行改变文件状态时，直接使用已有内容，不反复读取。必要文件修改后可复读，修正后可重测。
 获得所需运行/测试结果后及时 finish；不为重复确认而耗尽预算。
-数值核对的最终 text 不适用文本比较的标签规则：不要添加【原文明示】等标签，不补写偏差百分比，不重复声称判断。只写一段简洁摘要，直接给出实际合计、平均和对声称的判断，不重复展开测试说明、代码变量或原声称；工具详情由 evidence_ids 提供。仅当声称确实错误时使用“合计N人，平均N人，声称M人错误。”这类完整直接判断，N/M 须替换为本次真实数值。勿用否定套叠或含糊判断；未知原因不编造。
+数值交付支持 {"action":"finish","report":{...},"evidence_ids":[...]}，与 text 互斥。有 result_contract 时必须用 report，遵循上下文 report_schema 的字段结构。
+report.version 为 numeric-v1；metrics 每项为 name、evidence_id、field、unit，引用本次真实 run 输出的字段，不重新填写计算值；comparisons 每项为 metric、claimed、source_quote（当前目标中的原文片段）。判断和差额由程序计算，不添加 verdict、difference 或自由文本。没有原声称时 comparisons=[]。
+数值证据 stdout 使用一个 JSON 对象，或每行唯一 name=number；不要在这些机器字段外混入解释文字。仍须实际计算和测试，不能把用户的原声称直接当作计算结果。程序会从已授权且已选择的真实 run 证据读取字段，用户最终收到 Markdown/纯文本。
+Python create/update 也支持用 lines 字符串数组代替 content，每项是完整一行（保留缩进，不含换行符），程序用真实换行连接。lines 与 content 互斥；写入前编译检查，语法错误会给出行列位置，不能把预检当成真实 test 成功。
 失败工具可修复后再试，不得把失败当成功；转派或行动次数有上限。所有文件只存活于本次任务。
 覆盖、删除仅限本次任务的临时产物；不能操作已有用户产物，也不能搜索或远端推送。
 '''

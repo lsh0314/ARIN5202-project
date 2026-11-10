@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from multiagent.hkgai import HKGAIClient, load_env
 from multiagent.orchestrator import Orchestrator
 from multiagent.runlog import SQLiteRunLog
+from multiagent.results import validate_report, render_report
 
 
 DATA_GOAL = '核对以下数据并写一段摘要：三个班报名人数分别是12、18、15人，有人声称合计48人。请核对合计与平均人数，指出声称是否正确，并给出摘要。'
@@ -19,6 +20,33 @@ TEXT_GOAL = '比较两段文字的观点并给出综合评价。文字A：大学
 def require(condition, message):
     if not condition:
         raise AssertionError(message)
+
+
+# Output requirements contain no expected answer; the oracle remains evaluator-only.
+NUMERIC_CONTRACT = {'version': 'numeric-v1', 'metrics': {'total': '人', 'average': '人'},
+                    'comparisons': ['total'], 'require_delegated_run': True}
+
+
+def numeric_verification_policy(values=(12, 18, 15), require_test=False):
+    # Trusted evaluator configuration, never authored by a candidate/model.
+    policy = {'rules': [dict(id='checked_total', kind='numeric_equals', field='total',
+                           expected=sum(values), owner='delegated'),
+                      dict(id='checked_average', kind='numeric_equals', field='average',
+                           expected=sum(values)/len(values), owner='delegated')]}
+    if require_test:
+        policy['rules'].append(dict(id='calculation_test', kind='tool_evidence', operation='test',
+                                    owner='delegated', same_task_as='run'))
+    return policy
+
+
+def check_numeric_delivery(final, values=(12, 18, 15), claimed=48, goal=DATA_GOAL):
+    result = validate_report(final['report'], final['evidence'], list(final['evidence']), goal,
+                             NUMERIC_CONTRACT, final.get('role'))
+    require(result['values'] == {'total': sum(values), 'average': sum(values) / len(values)},
+            'Numeric delivery disagrees with independent fixture calculation')
+    require(result['comparisons'][0]['claimed'] == claimed, 'Wrong original claim')
+    require(final['text'] == render_report(result), 'Rendered summary was changed or contains extra claims')
+    return result
 
 
 def check_fixture_numbers(text, source):
@@ -91,7 +119,7 @@ def check_fixture_summary(text):
         raise AssertionError('Summary: must explicitly reject the claim of 48; human review required')
 
 
-def validate(data, text):
+def validate(data, text, require_structured=False):
     for events in (data, text):
         require(not any(e['kind'] == 'failed' for e in events), 'Task failed')
         proposals = [e for e in events if e['kind'] == 'model' and 'plan' in e['response']]
@@ -110,9 +138,18 @@ def validate(data, text):
     shared = {key: value for e in deliveries for key, value in e['evidence'].items() if key in runs}
     require(shared, 'No real script output delivered across roles')
     require(set(shared) & set(final['evidence']), 'Final did not cite delivered output')
-    for key in set(shared) & set(final['evidence']):
-        check_fixture_numbers(shared[key]['stdout'], 'Cited script output')
-    check_fixture_summary(final['text'])
+    if require_structured:
+        require('report' in final, 'New numeric acceptance requires a structured delivery')
+    if 'report' in final:
+        check_numeric_delivery(final)
+        require(all(m['evidence_id'] in shared for m in final['report']['metrics']),
+                'Numeric metrics must reference the delegated real run')
+    else:
+        # Historical traces keep their original conservative grading; do not
+        # rewrite old failures or grow the natural-language allowlist.
+        for key in set(shared) & set(final['evidence']):
+            check_fixture_numbers(shared[key]['stdout'], 'Cited script output')
+        check_fixture_summary(final['text'])
     require(all(value['owner'] != final['role'] for value in shared.values()),
             'Delivered output must be owned by another role')
     data_plans = [e['response']['plan'] for e in data if e['kind'] == 'model' and 'plan' in e['response']]
@@ -141,7 +178,8 @@ def main():
             log = SQLiteRunLog(Path(directory) / 'runs.sqlite3')
             traces = []
             for name, goal in (('data', DATA_GOAL), ('text', TEXT_GOAL)):
-                runner = Orchestrator(HKGAIClient(), log,
+                runner = Orchestrator(HKGAIClient(), log, result_contract=NUMERIC_CONTRACT if name == 'data' else None,
+                                      verification_policy=numeric_verification_policy() if name == 'data' else None,
                     on_event=lambda e: print(e['kind'], e['role'], flush=True))
                 turn = runner.run(goal)
                 runner.save_trace(args.output / (name + '.md'))

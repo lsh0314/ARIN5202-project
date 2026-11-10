@@ -35,13 +35,13 @@ def display(turn):
             result.role_id, result.status, result.task_id, result.content))
 
 
-def run_task(client, goal=None, *, human=False, request_id=None, decision=None, answer=None, timeout=300):
+def run_task(client, goal=None, *, human=False, request_id=None, decision=None, answer=None, timeout=300, verification_policy=None):
     def progress(event):
         print('[%s] %s | %s' % (event['kind'], event['role'], event['task_id']), flush=True)
     try:
         log = SQLiteRunLog()
-        orchestrator = (HumanOrchestrator(client, log, on_event=progress, human_timeout=timeout)
-                        if human else Orchestrator(client, log, on_event=progress))
+        orchestrator = (HumanOrchestrator(client, log, on_event=progress, human_timeout=timeout, verification_policy=verification_policy)
+                        if human else Orchestrator(client, log, on_event=progress, verification_policy=verification_policy))
     except (OSError, sqlite3.Error) as exc:
         print('任务存储初始化失败：%s。任务未启动。' % exc, file=sys.stderr)
         return 1
@@ -124,7 +124,10 @@ def main(argv=None):
     human_args.add_argument('--reject', metavar='REQUEST', help='拒绝请求编号')
     parser.add_argument('--response', help='与 --answer 配合的具体答复')
     parser.add_argument('--human-timeout', type=int, default=300, help='人工答复期限秒数，默认300')
+    parser.add_argument('--verification-policy', type=Path, help='可信本地JSON验收条件，仅用于新 --task；恢复沿用保存条件')
     args = parser.parse_args(argv)
+    if args.verification_policy is not None and args.task is None:
+        parser.error('--verification-policy 需要新 --task；不能替换已暂停任务的验收条件')
     if not 1 <= args.human_timeout <= 86400:
         parser.error('--human-timeout 必须为1..86400秒')
     if bool(args.answer) != (args.response is not None):
@@ -138,6 +141,12 @@ def main(argv=None):
     if args.script is not None and (args.message is None or args.to):
         parser.error('--script 需要配合群聊 --message')
     try:
+        verification_policy = None
+        if args.verification_policy is not None:
+            from .verification import normalize_policy
+            from .orchestrator import _unique_json_object, _reject_json_constant
+            verification_policy = normalize_policy(json.loads(args.verification_policy.read_text(encoding='utf-8'),
+                object_pairs_hook=_unique_json_object, parse_constant=_reject_json_constant))
         load_env()
         if args.pending:
             return show_pending()
@@ -149,7 +158,7 @@ def main(argv=None):
                             decision='answer' if args.answer else 'approve', answer=args.response,
                             timeout=args.human_timeout)
         if args.task is not None:
-            return run_task(session.client, args.task, human=True, timeout=args.human_timeout)
+            return run_task(session.client, args.task, human=True, timeout=args.human_timeout, verification_policy=verification_policy)
         if args.script is not None:
             return run_group_script(session, args.message, args.script)
         if args.message is not None:
@@ -198,7 +207,7 @@ def main(argv=None):
             except ValueError as exc:
                 print(str(exc), file=sys.stderr)
         return 0
-    except (ModelError, ValueError) as exc:
+    except (ModelError, ValueError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     except KeyboardInterrupt:
