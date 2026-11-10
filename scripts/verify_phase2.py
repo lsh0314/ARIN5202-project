@@ -18,7 +18,7 @@ from multiagent.runlog import SQLiteRunLog
 from multiagent.sandbox import ExecutionSession
 from scripts.verify_delegation import (
     DATA_GOAL, TEXT_GOAL, check_fixture_numbers, check_fixture_summary, validate,
-    require, NUMERIC_CONTRACT, check_numeric_delivery,
+    require, NUMERIC_CONTRACT, check_numeric_delivery, numeric_verification_policy,
 )
 
 
@@ -92,10 +92,19 @@ class NumericJointClient(JointClient):
         raw = super().complete(messages)
         action = json.loads(raw)
         context = json.loads(messages[1]['content'])
+        if action.get('action') == 'finish' and not context.get('result_contract'):
+            # This fixture really tested the script; hand over the successful
+            # test receipt as well as run, as the trusted contract now requires.
+            action['evidence_ids'] += [item['result_id'] for item in context['history']
+                if item.get('action', {}).get('operation') == 'test'
+                and item['result_id'] in context['available_evidence_ids']]
+            return json.dumps(action)
         if action.get('action') == 'finish' and context.get('result_contract'):
             source = next(key for delivery in context['history'] if 'delegated_task' in delivery
                           for key, evidence in delivery['evidence'].items() if evidence['operation'] == 'run')
-            return json.dumps(dict(action='finish', evidence_ids=[source], report={
+            tests = [key for delivery in context['history'] if 'delegated_task' in delivery
+                     for key,e in delivery['evidence'].items() if e['operation']=='test']
+            return json.dumps(dict(action='finish', evidence_ids=[source, *tests], report={
                 'version':'numeric-v1',
                 'metrics':[dict(name=name, field=name, evidence_id=source, unit='人')
                            for name in ('total','average')],
@@ -240,7 +249,7 @@ def validate_joint(events, log):
     return final
 
 
-def run_data_acceptance(client, log, execution_factory: ExecutionFactory = ExecutionSession, result_contract=None):
+def run_data_acceptance(client, log, execution_factory: ExecutionFactory = ExecutionSession, result_contract=None, verification_policy=None):
     @contextmanager
     def checked_execution(**kwargs):
         with execution_factory(**kwargs) as execution:
@@ -292,7 +301,7 @@ def run_data_acceptance(client, log, execution_factory: ExecutionFactory = Execu
                             'Lead can directly read source file or isolation probe failed differently')
             finally:
                 execution.root_task_id = previous
-    runner = Orchestrator(client, log, checked_execution, max_steps=48, result_contract=result_contract)
+    runner = Orchestrator(client, log, checked_execution, max_steps=48, result_contract=result_contract, verification_policy=verification_policy)
     turn = runner.run(DATA_GOAL)
     return turn, runner
 
@@ -476,7 +485,7 @@ def verify_live(log):
     traces = []
     for name, goal in (('data', DATA_GOAL), ('text', TEXT_GOAL)):
         if name == 'data':
-            turn, runner = run_data_acceptance(HKGAIClient(), log, result_contract=NUMERIC_CONTRACT)
+            turn, runner = run_data_acceptance(HKGAIClient(), log, result_contract=NUMERIC_CONTRACT, verification_policy=numeric_verification_policy(require_test=True))
         else:
             runner = Orchestrator(HKGAIClient(), log, max_steps=48)
             turn = runner.run(goal)
@@ -518,7 +527,7 @@ def main():
                        check=True)
         verify_joint(log)
         numeric_log = SQLiteRunLog(Path(directory) / 'numeric.sqlite3')
-        turn, runner = run_data_acceptance(NumericJointClient(), numeric_log, result_contract=NUMERIC_CONTRACT)
+        turn, runner = run_data_acceptance(NumericJointClient(), numeric_log, result_contract=NUMERIC_CONTRACT, verification_policy=numeric_verification_policy(require_test=True))
         require(turn.status == 'succeeded', str(turn))
         final = validate_joint(runner.events, numeric_log)
         check_numeric_delivery(final)

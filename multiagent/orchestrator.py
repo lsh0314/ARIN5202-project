@@ -109,7 +109,7 @@ from .graph_runtime import GraphRuntimeMixin
 
 class Orchestrator(GraphRuntimeMixin):
     def __init__(self, client, run_log, execution_factory: ExecutionFactory = ExecutionSession,
-                 max_steps=32, max_depth=3, on_event=None, result_contract=None):
+                 max_steps=32, max_depth=3, on_event=None, result_contract=None, verification_policy=None):
         if max_steps < 1 or max_depth < 0:
             raise ValueError('Invalid orchestration limits')
         self.client, self.log = client, run_log
@@ -119,6 +119,8 @@ class Orchestrator(GraphRuntimeMixin):
         self.on_event = on_event
         self.result_contract = (NumericContract.model_validate(result_contract).model_dump()
                                 if result_contract is not None else None)
+        from .verification import normalize_policy
+        self.verification_policy = normalize_policy(verification_policy)
         self.roles = {r.id: r for r in ROLES}
         self.events = []
         self.steps = 0

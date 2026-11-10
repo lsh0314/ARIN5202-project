@@ -27,6 +27,18 @@ NUMERIC_CONTRACT = {'version': 'numeric-v1', 'metrics': {'total': '人', 'averag
                     'comparisons': ['total'], 'require_delegated_run': True}
 
 
+def numeric_verification_policy(values=(12, 18, 15), require_test=False):
+    # Trusted evaluator configuration, never authored by a candidate/model.
+    policy = {'rules': [dict(id='checked_total', kind='numeric_equals', field='total',
+                           expected=sum(values), owner='delegated'),
+                      dict(id='checked_average', kind='numeric_equals', field='average',
+                           expected=sum(values)/len(values), owner='delegated')]}
+    if require_test:
+        policy['rules'].append(dict(id='calculation_test', kind='tool_evidence', operation='test',
+                                    owner='delegated', same_task_as='run'))
+    return policy
+
+
 def check_numeric_delivery(final, values=(12, 18, 15), claimed=48, goal=DATA_GOAL):
     result = validate_report(final['report'], final['evidence'], list(final['evidence']), goal,
                              NUMERIC_CONTRACT, final.get('role'))
@@ -167,6 +179,7 @@ def main():
             traces = []
             for name, goal in (('data', DATA_GOAL), ('text', TEXT_GOAL)):
                 runner = Orchestrator(HKGAIClient(), log, result_contract=NUMERIC_CONTRACT if name == 'data' else None,
+                                      verification_policy=numeric_verification_policy() if name == 'data' else None,
                     on_event=lambda e: print(e['kind'], e['role'], flush=True))
                 turn = runner.run(goal)
                 runner.save_trace(args.output / (name + '.md'))

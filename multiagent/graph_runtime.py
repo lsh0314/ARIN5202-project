@@ -20,6 +20,7 @@ from .graph_prompts import ACCEPT, HUMAN_ACTIONS, PLAIN_ACCEPT
 from .human import ApprovalPreviewChanged, HumanStateError, canonical, digest
 from .results import NumericReport, validate_report, render_report
 from .source_validation import tool_content
+from .verification import check_delivery, public_requirements
 
 
 class GraphState(TypedDict):
@@ -37,7 +38,7 @@ class GraphRuntimeMixin:
             saver = SqliteSaver(connection)
             builder = StateGraph(GraphState)
             nodes = ('negotiate', 'open_workspace', 'accept', 'choose', 'tool',
-                     'delegate', 'finish', 'fail', 'reject', 'prepare_wait',
+                     'delegate', 'verify', 'finish', 'fail', 'reject', 'prepare_wait',
                      'wait', 'human_response')
             for name in nodes:
                 builder.add_node(name, self._node(getattr(self, '_graph_' + name)))
@@ -47,8 +48,10 @@ class GraphRuntimeMixin:
             builder.add_conditional_edges('accept', lambda s: s['snapshot']['route'],
                                           ['choose', 'prepare_wait', 'reject'])
             builder.add_conditional_edges('choose', lambda s: s['snapshot']['action']['action'],
-                                          {n: n for n in ('tool', 'delegate', 'finish', 'fail')} |
+                                          {n: n for n in ('tool', 'delegate', 'fail')} | {'finish': 'verify'} |
                                           {'clarify': 'prepare_wait', 'critical': 'prepare_wait'})
+            builder.add_conditional_edges('verify', lambda s: s['snapshot']['verification_route'],
+                                          ['finish', 'choose'])
             builder.add_edge('tool', 'choose')
             builder.add_edge('delegate', 'accept')
             builder.add_conditional_edges('finish', lambda s: 'choose' if s['snapshot']['frames'] else END,
@@ -113,6 +116,7 @@ class GraphRuntimeMixin:
                       'max_steps': self.max_steps, 'max_depth': self.max_depth,
                       'human_enabled': self.human_enabled}
         self.state['result_contract'] = self.result_contract
+        self.state['verification_policy'] = self.verification_policy
         self.log.start(root, None, 'orchestrator')
         self.event('started', root, 'orchestrator', goal=goal)
         try:
@@ -205,6 +209,14 @@ class GraphRuntimeMixin:
             if frame['recipient'] == 'human':
                 frame['context']['result_contract'] = contract
                 frame['context']['report_schema'] = NumericReport.model_json_schema()
+        policy = self._verification_policy(frame)
+        if policy is not None:
+            frame['context']['completion_checks'] = public_requirements(policy)
+            frame['context']['completion_protocol'] = ('finish submits a proposal for independent checks. '
+                'A rejection returns feedback; repair with tools or revise the proposal within the same budget. '
+                'same_task_as requires selected evidence from the same role subtask. '
+                'Request the required evidence in delegated deliveries. '
+                'Checks do not authorize tools or expose expected answers.')
         if self.human_enabled:
             frame['context']['critical_tools'] = list(self.gateway.adapters)
         self.state['action'] = self.ask(frame['role'], frame['task_id'],
@@ -280,21 +292,55 @@ class GraphRuntimeMixin:
         self.remember(frame['role'], frame['goal'], frame['task_id'], rejection=reason)
         raise ProtocolError('角色报告无法完成：' + reason)
 
-    def _graph_finish(self):
-        from .orchestrator import ProtocolError
-        frame, action = self.state['frames'][-1], self.state['action']
+    def _verification_policy(self, frame):
+        policy = self.state.get('verification_policy')
+        return policy if policy is not None and (policy['scope'] == 'all' or frame['recipient'] == 'human') else None
+
+    def _proposal(self, frame, action):
         selected = {key: frame['evidence'][key] for key in action['evidence_ids']}
         answer = (render_report(validate_report(action['report'], frame['evidence'], action['evidence_ids'],
                   frame['goal'], self.state.get('result_contract') if frame['recipient'] == 'human' else None, frame['role']))
                   if 'report' in action else action['text'])
+        return {'role': frame['role'], 'text': answer, 'evidence': selected,
+                'source_tasks': {key: self.log.get(key).parent_task_id for key in selected}}
+
+    def _graph_verify(self):
+        frame, action = self.state['frames'][-1], self.state['action']
+        proposal = self._proposal(frame, action)
+        policy = self._verification_policy(frame)
+        outcome = check_delivery(policy, proposal)
+        self.event('verification', frame['task_id'], frame['role'], **outcome,
+                   proposal_digest=digest(proposal), policy_digest=digest(policy))
+        if outcome['status'] == 'rejected':
+            frame['context']['history'].append({'verification_feedback': outcome,
+                'instruction': 'Proposal not accepted. Inspect real evidence and repair the failed properties; '
+                               'select only the applicable results. Permission and remaining budget are unchanged.'})
+            self.state.pop('verified_proposal', None)
+            self.state['verification_route'] = 'choose'
+        else:
+            self.state['verified_proposal'] = {'digest': digest(proposal), 'policy_digest': digest(policy),
+                                               'status': outcome['status']}
+            self.state['verification_route'] = 'finish'
+
+    def _graph_finish(self):
+        from .orchestrator import ProtocolError
+        frame, action = self.state['frames'][-1], self.state['action']
+        proposal = self._proposal(frame, action)
+        verified = self.state.pop('verified_proposal')
+        if (verified['digest'] != digest(proposal) or
+                verified['policy_digest'] != digest(self._verification_policy(frame))):
+            raise ProtocolError('Completion proposal or trusted policy changed after verification')
+        selected, answer = proposal['evidence'], proposal['text']
         metadata = {'report': action['report']} if 'report' in action else {}
         self.log.finish(frame['task_id'], 'succeeded')
         self.event('finished', frame['task_id'], frame['role'], recipient=frame['recipient'],
-                   text=answer, evidence=selected, **metadata)
+                   text=answer, evidence=selected, verification_status=verified['status'], **metadata)
         self.state['frames'].pop()
         if not self.state['frames']:
             self._close_workspace()
             text = answer
+            text += ('\n\n独立验收：已通过配置的检查；不代表未检查的语义均正确。' if verified['status'] == 'passed'
+                     else '\n\n独立验收：未独立验证（未配置任务验收条件）；任务状态仅表示执行流程结束。')
             if selected:
                 text += '\n\n实际工具输出（原样）：\n' + json.dumps(selected, ensure_ascii=False, indent=2)
             self.state['result'] = dict(root=self.state['root_id'], task=frame['task_id'],

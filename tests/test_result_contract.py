@@ -95,12 +95,12 @@ class NumericContractTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from scripts.verify_phase2 import NumericJointClient, run_data_acceptance, validate_joint
-        from scripts.verify_delegation import NUMERIC_CONTRACT, check_numeric_delivery
+        from scripts.verify_delegation import NUMERIC_CONTRACT, check_numeric_delivery, numeric_verification_policy
         from multiagent.runlog import SQLiteRunLog
         from test_memory import LocalExecution
         with tempfile.TemporaryDirectory() as d:
             log=SQLiteRunLog(Path(d)/'runs.sqlite3')
-            turn,runner=run_data_acceptance(NumericJointClient(),log,LocalExecution,result_contract=NUMERIC_CONTRACT)
+            turn,runner=run_data_acceptance(NumericJointClient(),log,LocalExecution,result_contract=NUMERIC_CONTRACT, verification_policy=numeric_verification_policy(require_test=True))
             self.assertEqual(turn.status,'succeeded',turn.results)
             final=validate_joint(runner.events,log)
             self.assertEqual(check_numeric_delivery(final)['values'],{'total':45,'average':15})
