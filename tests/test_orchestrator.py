@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 from uuid import uuid4
 
 from multiagent.chat import TaskResult, Turn
@@ -54,6 +55,74 @@ FINISH = {'action': 'finish', 'text': '完成文本比较', 'evidence_ids': []}
 
 
 class OrchestratorTests(unittest.TestCase):
+    def test_file_edits_preserve_empty_whitespace_and_boundary_content(self):
+        for operation in ('create', 'update'):
+            for content in ('', ' \n\t', 'x' * 24000):
+                with self.subTest(operation=operation, length=len(content)):
+                    action = dict(action='tool', operation=operation,
+                                  path='data.txt', content=content)
+                    turn, runner, _ = self.run_actions(
+                        negotiation() + [ACCEPT, action, FINISH])
+                    self.assertEqual(turn.status, 'succeeded')
+                    self.assertEqual(FakeExecution.instances[-1].calls,
+                                     [('analyst', operation, 'data.txt', content)])
+                    self.assertTrue(any(event['kind'] == 'tool' for event in runner.events))
+
+
+    def test_file_edits_reject_nontext_and_oversized_content_before_execution(self):
+        for operation in ('create', 'update'):
+            for content in (None, False, 0, [], {}, 'x' * 24001):
+                with self.subTest(operation=operation, content_type=type(content).__name__):
+                    action = dict(action='tool', operation=operation,
+                                  path='data.txt', content=content)
+                    turn, _, _ = self.run_actions(negotiation() + [ACCEPT, action, action])
+                    self.assertEqual(turn.status, 'failed')
+                    self.assertEqual(FakeExecution.instances[-1].calls, [])
+                    self.assertEqual(self.log.get(turn.task_id).status, 'failed')
+
+
+    def test_rejected_subtask_terminates_ancestors(self):
+        turn, _, _ = self.run_actions(negotiation() + [ACCEPT,
+            dict(action='delegate', to='reviewer', goal='完整子任务'),
+            {'accept': False, 'reason': '信息不足'}])
+        self.assertEqual(turn.status, 'failed')
+        parent, = self.log.children(turn.task_id)
+        child, = self.log.children(parent.task_id)
+        self.assertEqual((parent.status, child.status), ('failed', 'failed'))
+
+
+    def test_ambiguous_or_nonstandard_json_is_corrected_before_action(self):
+        responses = (
+            '{"action":"finish","text":"first","text":"second","evidence_ids":[]}',
+            '{"action":"finish","text":"ok","evidence_ids":[],"metadata":{"x":1,"x":2}}',
+            '{"action":"finish","text":"ok","evidence_ids":[NaN]}',
+            '{"action":"finish","text":"ok","evidence_ids":[Infinity]}',
+            '{"action":"finish","text":"ok","evidence_ids":[-Infinity]}',
+        )
+        for raw in responses:
+            with self.subTest(raw=raw):
+                client = Mock(spec=['complete'])
+                client.complete.side_effect = [raw, json.dumps(FINISH)]
+                runner = Orchestrator(client, self.log, FakeExecution)
+                action = runner.ask('analyst', 'fixture', 'Return an action', {})
+                self.assertEqual(action, FINISH)
+                self.assertEqual(client.complete.call_count, 2)
+                self.assertEqual([e['kind'] for e in runner.events],
+                                 ['invalid_response', 'model'])
+                self.assertEqual(FakeExecution.instances, [])
+
+
+    def test_repeated_duplicate_fields_fail_before_sandbox_initialization(self):
+        client = Mock(spec=['complete'])
+        client.complete.return_value = '{"lead":"reviewer","lead":"analyst","plan":"fixture"}'
+        runner = Orchestrator(client, self.log, FakeExecution)
+        turn = runner.run('目标')
+        self.assertEqual(turn.status, 'failed')
+        self.assertEqual(client.complete.call_count, 2)
+        self.assertEqual(FakeExecution.instances, [])
+        self.assertEqual(self.log.get(turn.task_id).status, 'failed')
+
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

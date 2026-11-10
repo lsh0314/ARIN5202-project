@@ -1,9 +1,9 @@
 """Small HKGAI HTTP adapter; no third-party SDK or alternate provider."""
 import json
 import os
-import socket
+from http.client import HTTPException
 from pathlib import Path
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import urlparse
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
@@ -14,9 +14,15 @@ class ModelError(Exception):
 
 def load_env(path=Path('.env')):
     """Read simple KEY=value entries, without shell expansion; environment wins."""
-    if not path.is_file():
-        return
-    for line in path.read_text(encoding='utf-8').splitlines():
+    try:
+        if not path.is_file():
+            return
+        text = path.read_text(encoding='utf-8-sig')
+    except UnicodeError:
+        raise ModelError('本机配置文件编码无效，请保存为 UTF-8 后重试。') from None
+    except OSError:
+        raise ModelError('本机配置文件读取失败，请检查文件路径及读取权限。') from None
+    for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith('#') or '=' not in line:
             continue
@@ -41,7 +47,13 @@ class HKGAIClient:
         self.model = os.environ.get('HKGAI_MODEL', 't2_hkgai-v3_fp8_1m_e7')
         base = os.environ.get('HKGAI_BASE_URL', 'https://api1.hkgai.net').rstrip('/')
         parsed = urlparse(base)
-        if parsed.scheme != 'https' or parsed.hostname != 'api1.hkgai.net' or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        try:
+            port = parsed.port
+        except ValueError:
+            raise ModelError('课程 API 地址的端口无效。') from None
+        if (parsed.scheme != 'https' or parsed.hostname != 'api1.hkgai.net'
+                or port not in (None, 443) or parsed.username or parsed.password
+                or parsed.query or parsed.fragment):
             raise ModelError('本阶段仅允许老师指定的 HTTPS 地址 api1.hkgai.net。')
         path = os.environ.get('HKGAI_CHAT_PATH', '/v1/chat/completions')
         if not path.startswith('/') or path.startswith('//') or '?' in path or '#' in path:
@@ -76,9 +88,37 @@ class HKGAIClient:
                 raise ValueError('empty response')
             return content
         except HTTPError as exc:
-            # Do not print server bodies: they may echo credentials or input.
-            raise ModelError('HKGAI HTTP %s；请核对接口、授权或服务状态。' % exc.code) from None
-        except (URLError, TimeoutError, socket.timeout):
-            raise ModelError('HKGAI 网络连接失败或超时；未自动重试。') from None
+            code = self._safe_error_code(exc)
+            detail = ' (%s)' % code if code else ''
+            if exc.code in (401, 403):
+                advice = '凭据被拒；核对密钥是否有效，以及地址和密钥是否配套。'
+            elif code == 'model_not_found':
+                advice = '此模型 ID 不在当前网关可用目录中。'
+            elif code == 'do_request_failed':
+                advice = '模型服务暂时不可用；稍后重试或联系服务方。'
+            elif exc.code == 404:
+                advice = '接口或模型未找到；核对请求路径及当前可用模型 ID。'
+            elif exc.code == 429:
+                advice = '请求受限或额度不足；检查服务方限流信息。'
+            else:
+                advice = '请核对接口、授权或服务状态。'
+            raise ModelError('HKGAI HTTP %s%s；%s' % (exc.code, detail, advice)) from None
+        except (OSError, HTTPException):
+            raise ModelError('HKGAI 网络连接失败、超时或响应传输中断；未自动重试。') from None
         except (ValueError, KeyError, IndexError, TypeError):
             raise ModelError('HKGAI 响应格式异常或回答为空。') from None
+
+    @staticmethod
+    def _safe_error_code(error):
+        allowed_codes = {
+            'model_not_found', 'do_request_failed', 'invalid_api_key',
+            'authentication_error', 'permission_denied', 'invalid_request_error',
+        }
+        try:
+            payload = json.loads(error.read(4096))
+            code = payload.get('error', {}).get('code')
+        except (AttributeError, OSError, HTTPException, ValueError, TypeError):
+            return None
+        if isinstance(code, str) and code in allowed_codes:
+            return code
+        return None

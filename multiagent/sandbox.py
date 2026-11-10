@@ -1,5 +1,6 @@
 """Docker execution boundary. Only trusted orchestration may call this module."""
 import subprocess
+import sqlite3
 import sys
 from dataclasses import replace
 from typing import Optional
@@ -27,7 +28,7 @@ class ExecutionSession:
 
     def _docker(self, args, **kwargs):
         return subprocess.run(['docker'] + args, capture_output=True, text=True,
-                              timeout=kwargs.pop('timeout', 30), **kwargs)
+                              encoding='utf-8', timeout=kwargs.pop('timeout', 30), **kwargs)
 
     def __enter__(self):
         try:
@@ -113,6 +114,7 @@ class ExecutionSession:
                         '--tmpfs', '/tmp:rw,noexec,nosuid,size=16m',
                         '--mount', 'type=volume,src=' + self.volumes[role] + ',dst=/workspace,volume-nocopy',
                         '--workdir=/workspace', '--env', 'ROLE_ID=' + role,
+                        '--env', 'PYTHONIOENCODING=utf-8',
                         self.image, 'python', '-B', '-']
                 if self.run_log:
                     self.run_log.start(task, root, role)
@@ -167,33 +169,33 @@ def main(argv=None):
     parser.add_argument('--script', required=True, help='Trusted local Python source file')
     parser.add_argument('--to', choices=[r.id for r in ROLES])
     args = parser.parse_args(argv)
-    run_log = SQLiteRunLog()
     root = str(uuid4())
-    run_log.start(root, None, 'orchestrator')
     try:
-        source = Path(args.script).read_text(encoding='utf-8')
-    except (OSError, UnicodeError) as exc:
-        print('任务 %s | failed | %s' % (root, exc), file=sys.stderr)
-        run_log.finish(root, 'failed', '%s: %s' % (type(exc).__name__, exc))
+        run_log = SQLiteRunLog()
+        run_log.start(root, None, 'orchestrator')
+    except (OSError, sqlite3.Error) as exc:
+        print('任务存储初始化失败：%s。任务未启动。' % exc, file=sys.stderr)
         return 1
     turn = None
     try:
+        source = Path(args.script).read_text(encoding='utf-8')
         with ExecutionSession(run_log=run_log, root_task_id=root) as session:
             turn = session.send(source, args.to)
         if turn is None:
             raise RuntimeError('Sandbox entry completed without a task result')
         display(turn)
         run_log.finish(root, turn.status)
-    except Exception as exc:
+    except (Exception, KeyboardInterrupt) as exc:
         record = run_log.get(root)
         if record is not None and record.status in ('running', 'succeeded'):
             run_log.mark_failed(root, '%s: %s' % (type(exc).__name__, exc))
-        print(str(exc), file=sys.stderr)
+        detail = '用户中断任务。' if isinstance(exc, KeyboardInterrupt) else str(exc)
+        print(detail, file=sys.stderr)
         if turn is not None:
             display(replace(turn, status='failed'))
         else:
             print('任务 %s | failed' % root)
-        return 1
+        return 130 if isinstance(exc, KeyboardInterrupt) else 1
     return 0 if turn.status == 'succeeded' else 1
 
 

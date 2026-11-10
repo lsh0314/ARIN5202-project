@@ -205,6 +205,41 @@ class ProtocolRecoveryTests(unittest.TestCase):
                 lead, = self.log.children(turn.task_id)
                 self.assertEqual(self.log.children(lead.task_id), ())
 
+    def test_extra_tool_fields_get_strict_repair_and_execute_only_once(self):
+        for operation, content in (('create', ''), ('read', None)):
+            with self.subTest(operation=operation):
+                good = tool(operation, content=content)
+                test = self
+                class Client(ScriptedClient):
+                    def complete_structured(self, messages, schema=None):
+                        if len(self.requests) == 6:
+                            test.assertEqual(schema['required'], ['action', 'operation', 'path', 'content'])
+                            test.assertFalse(schema['additionalProperties'])
+                            test.assertEqual(schema['properties']['operation']['enum'], [operation])
+                            test.assertEqual(schema['properties']['content']['type'], 'string' if operation == 'create' else 'null')
+                            test.assertEqual(FakeExecution.instances[-1].calls, [])
+                            context = json.loads(messages[1]['content'])
+                            test.assertEqual(test.log.children(context['task_id']), ())
+                        return self.complete(messages)
+                client = Client(negotiation() + [ACCEPT, dict(good, content_type='full'), good, FINISH])
+                runner = Orchestrator(client, self.log, FakeExecution)
+                self.assertEqual(runner.run('工具字段修复').status, 'succeeded')
+                self.assertEqual(FakeExecution.instances[-1].calls, [('analyst', operation, 'x.txt', content)])
+
+    def test_tool_schema_cannot_bypass_paths_or_extend_retry_budget(self):
+        for bad_path, corrected in ((False, False), (False, True), (True, True)):
+            with self.subTest(bad_path=bad_path, corrected=corrected):
+                good = tool('create', '../escape.txt' if bad_path else 'x.txt', 'text')
+                bad = dict(good, content_type='full')
+                # The provider may ignore the strict schema or change to an illegal path.
+                reply = tool('create', '../escape.txt', 'text') if corrected else bad
+                turn, runner, _ = self.run_actions(negotiation() + [ACCEPT, bad, reply])
+                self.assertEqual(turn.status, 'failed')
+                self.assertEqual(runner.steps, 7)
+                self.assertEqual(FakeExecution.instances[-1].calls, [])
+                lead, = self.log.children(turn.task_id)
+                self.assertEqual(self.log.children(lead.task_id), ())
+
     def test_final_missing_delivered_run_can_be_corrected_without_reexecution(self):
         child_finish = lambda c: dict(action='finish', text='真实运行结果',
                                      evidence_ids=[c['history'][-1]['result_id']])
@@ -330,6 +365,24 @@ class TestAndRunClient(TwoRunClient):
 
 
 class LiveNumberFormatTests(unittest.TestCase):
+    def test_live_comma_separated_claim_and_verdict(self):
+        from scripts.verify_delegation import check_fixture_summary
+        check_fixture_summary('三个班报名人数分别为12、18、15人。核对结果：合计45人，平均15人。有人声称合计48人，不正确，比实际多3人。结论仅基于所给的这三个报名人数，其真实运行输出为 total=45、average=15.0、claimed_total=48、claim_is_correct=False。')
+
+    def test_separated_verdict_remains_unambiguous_and_consistent(self):
+        from scripts.verify_delegation import check_fixture_summary
+        for suffix in ('正确', '可能不正确', '并非不正确', '没有错误',
+                       '不正确，比实际少3人', '不正确，比实际多4人',
+                       '不正确，但其实正确', '不正确，另一结果是正确的'):
+            for prefix in ('合计45人，平均15人。', '合计45人，平均15人，声称48人错误。'):
+                with self.subTest(suffix=suffix, prefix=prefix), self.assertRaises(AssertionError):
+                    check_fixture_summary(prefix + '有人声称合计48人，' + suffix + '。')
+        for text in ('合计15人，平均45人。有人声称合计48人，不正确，比实际多3人。',
+                     '合计45人，平均15人。有人声称合计48人。另一判断不正确。',
+                     '合计45人，平均15人。有人声称合计48人，不正确，比实际多3人。声称48人正确。'):
+            with self.subTest(text=text), self.assertRaises(AssertionError):
+                check_fixture_summary(text)
+
     def test_live_quoted_claim_subject_with_de_shengcheng(self):
         from scripts.verify_delegation import check_fixture_summary
         check_fixture_summary('三个班报名人数分别为12、18、15，合计45人，平均每班15人；因此“合计48人”的声称不正确（多算3人）。')
@@ -451,6 +504,19 @@ class IsolationPairingTests(unittest.TestCase):
                 else: source['operation'] = 'run'
                 with self.assertRaises(AssertionError):
                     validate_joint(events, self.log)
+
+
+class MemoryReferenceBoundaryTests(unittest.TestCase):
+    def test_chinese_adjacent_reference_matches_real_history(self):
+        from scripts.verify_phase2 import check_memory_reference
+        check_memory_reference('类似流程可参考本次检索到的私有经验memory_id=2（仅作方法参考，不沿用旧数值或旧输出）', [{'memory_id': 2}])
+
+    def test_reference_still_requires_exact_label_and_historical_id(self):
+        from scripts.verify_phase2 import check_memory_reference
+        for reason in ('私有经验memory_id=99', '班级人数2', 'memory_id=20',
+                       'fake_memory_id=2', 'othermemory_id=2', 'memory_ids=2', 'memory_id缺失2'):
+            with self.subTest(reason=reason), self.assertRaises(AssertionError):
+                check_memory_reference(reason, [{'memory_id': 2}])
 
 
 if __name__ == '__main__':

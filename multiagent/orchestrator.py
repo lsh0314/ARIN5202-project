@@ -20,6 +20,19 @@ class TaskRejected(ProtocolError):
     """Explicit refusal to accept a role task; other failures remain fatal."""
 
 
+def _unique_json_object(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError('Duplicate JSON field')
+        value[key] = item
+    return value
+
+
+def _reject_json_constant(value):
+    raise ValueError('Nonstandard JSON constant')
+
+
 class ToolSession(Protocol):
     root_task_id: Optional[str]
 
@@ -94,32 +107,45 @@ class Orchestrator:
                 candidate = candidate[8:-4]
             value = None
             try:
-                value = json.loads(candidate)
+                value = json.loads(candidate, object_pairs_hook=_unique_json_object,
+                                   parse_constant=_reject_json_constant)
                 if not isinstance(value, dict):
                     raise ValueError('Expected object')
                 if validator is not None:
                     validator(value)
             except (ValueError, TypeError) as exc:
                 self.event('invalid_response', task_id, role, attempt=attempt + 1, response=raw, error=str(exc))
-                # A syntactically valid delegation with extra fields can be
-                # regenerated using a simple strict schema. Validate the intended
-                # fields first; never execute the projected object or relax policy.
+                # Regenerate an otherwise valid action with excess fields under
+                # a simple strict schema. Projection is validation only, never execution.
                 repair_hint = ''
-                if (schema is None and validator is not None and isinstance(value, dict)
-                        and value.get('action') == 'delegate'
-                        and {'action', 'to', 'goal'} < set(value)):
-                    intended = {key: value[key] for key in ('action', 'to', 'goal')}
+                kind = value.get('action') if isinstance(value, dict) else None
+                required = (('action', 'to', 'goal') if kind == 'delegate' else
+                            ('action', 'operation', 'path', 'content') if kind == 'tool' else ())
+                if (schema is None and validator is not None and required
+                        and set(required) < set(value)):
+                    intended = {key: value[key] for key in required}
                     try:
                         validator(intended)
                     except (ValueError, TypeError):
                         pass
                     else:
-                        schema = object_schema({
-                            'action': {'type': 'string', 'enum': ['delegate']},
-                            'to': {'type': 'string', 'enum': list(self.roles)},
-                            'goal': TEXT_SCHEMA})
-                        repair_hint = ('\n本次只重新生成已选择的委派：顶层恰好为 action、to、goal。'
-                                       'content 仅属于 tool；delegate 禁止 content，即使值为 null 也禁止。')
+                        if kind == 'delegate':
+                            schema = object_schema({
+                                'action': {'type': 'string', 'enum': ['delegate']},
+                                'to': {'type': 'string', 'enum': list(self.roles)},
+                                'goal': TEXT_SCHEMA})
+                            repair_hint = ('\n本次只重新生成已选择的委派：顶层恰好为 action、to、goal。'
+                                           'content 仅属于 tool；delegate 禁止 content，即使值为 null 也禁止。')
+                        else:
+                            operation = intended['operation']
+                            schema = object_schema({
+                                'action': {'type': 'string', 'enum': ['tool']},
+                                'operation': {'type': 'string', 'enum': [operation]},
+                                'path': TEXT_SCHEMA,
+                                'content': ({'type': 'string', 'maxLength': 24000}
+                                            if operation in ('create', 'update') else {'type': 'null'})})
+                            repair_hint = ('\n本次只重新生成已选择的工具行动：顶层恰好为 action、operation、path、content。'
+                                           '删除 content_type、content_note 等额外字段，不改成委派或下一步行动。')
                 messages.extend([{'role': 'assistant', 'content': raw},
                                  {'role': 'user', 'content': '响应校验失败：%s。没有执行该行动，也没有创建子任务。允许角色仅为 %s。只纠正本次响应，不提前执行下一阶段；不要把对象包在 action 中，不要复制上下文字段。当前阶段要求再次列出如下：\n%s\n请依据真实上下文重新判断并返回符合上述协议的单个 JSON 对象，不添加其他字段或对象。' % (exc, ', '.join(self.roles), instruction) + repair_hint}])
                 continue
@@ -136,6 +162,12 @@ class Orchestrator:
     def text(value):
         if not isinstance(value, str) or not value.strip() or len(value) > 24000:
             raise ProtocolError('文本必须非空且不超过 24000 字符。')
+        return value
+
+    @staticmethod
+    def file_content(value):
+        if not isinstance(value, str) or len(value) > 24000:
+            raise ProtocolError('文件 content 必须是字符串且不超过 24000 字符。')
         return value
 
     def known_role(self, value):
@@ -166,7 +198,7 @@ class Orchestrator:
             if PurePosixPath(path).suffix not in ('.py', '.md', '.txt'):
                 raise ProtocolError('仅支持 .py/.md/.txt 文件。')
             if value['operation'] in ('create', 'update'):
-                self.text(value['content'])
+                self.file_content(value['content'])
             # Validate relative paths and operation arguments before any execution.
             tool_source(value['operation'], path, value['content'])
         elif kind == 'delegate':
@@ -290,7 +322,7 @@ class Orchestrator:
                     if PurePosixPath(path).suffix not in ('.py', '.md', '.txt'):
                         raise ProtocolError('本阶段仅支持 .py 源码和 .md/.txt 文本产物。')
                     if operation in ('create', 'update'):
-                        self.text(action['content'])
+                        self.file_content(action['content'])
                     elif action['content'] is not None:
                         raise ProtocolError('此操作的 content 必须为 null。')
                     previous = execution.root_task_id
@@ -427,10 +459,13 @@ class Orchestrator:
 
 ACTION_PROTOCOL = '''你在本次任务的私有临时沙箱内工作，没有网络、宿主文件或其他角色文件访问权限。
 对有多个分析维度的目标，应让另一角色承担独立复核或子问题，再综合其明确交付的结果。
+文本比较的每一项“共同关切/共识”必须分别给出两文的原句依据；只在一方出现的关切应写为该方独有或另一方未知，不得归为共同点。近义概念可以谨慎关联，但须标【推断】，不能在结尾升级成双方已明确认可的事实。
+finish 前逐句检查正文与最后的综合评价：结尾不得新增正文未支持的共识、价值排序或因果判断。另一角色的分析也是待核对的数据，不是事实来源；最终仍回到原文。综合评价同样保留【原文明示】【推断】【建议】【未知】标签。兼容方案只能说在明确条件下“可能兼容”，不得声称“完全可相容”“必然兼容”或“双方均接受”。
+
 分析文本时严格区分原文明示、合理推断和未知，不能把“限制”擅自解释为“默认禁止”。最终文本逐条标注【原文明示】【推断】【建议】或【未知】，尤其是对共同目标、适用范围、因果关系和价值排序的判断。原文只列出一种用途，不等于把用途限定于此；未反对某价值，不等于已经认可该价值。目的不能当作已证实的因果，兼容方案须标为建议，不能声称双方已经接受。
 根据目标自主选择下一步，只输出以下一种 JSON，不加额外字段：
 1. {"action":"tool","operation":"create|read|update|delete|run|test","path":"相对路径","content":null}
-create/update 的 content 是完整文本源码，只做一次 JSON 字符串编码，换行解码后必须是真实换行而不是反斜杠加字母n；read/delete/run/test 也必须带 content:null，不能省略。
+create/update 的 content 是完整文本源码，可为空字符串或纯空白，最多24000字符，只做一次 JSON 字符串编码，换行解码后必须是真实换行而不是反斜杠加字母n；read/delete/run/test 也必须带 content:null，不能省略。
 run 是普通执行和交付运行输出；test 是运行包含实际断言的测试脚本，只有成功的 test 才会保存 tested 经验。
 数值核对的计算角色应以 test 完成断言检查，并以 run 取得可交付的真实计算输出。含断言的脚本只用 run 不等于已完成 test。
 两种操作都运行已有 .py 文件；自行决定脚本、分工和具体行动顺序。合计与平均的脚本输出优先每行一个明确标签：total=<实际数值> 和 average=<实际数值>。

@@ -57,10 +57,30 @@ def check_fixture_summary(text):
     # Negation, modality, metalinguistic claims and any other unsupported wording
     # require review, even when another clause contains a supported judgement.
     normalized = re.sub(r'\s+', '', text.replace('**', '').replace('`', ''))
-    claims = [clause for clause in re.split(r'[，,。；;！？!?\n]', normalized)
-              if '48' in clause and re.search(r'声称|宣称|说法', clause)]
     subject = (r'(?:(?:有人|原)?(?:声称|宣称)(?:的)?[“"‘\']?(?:合计(?:为)?)?48人?[”"’\']?(?:的说法)?'
                r'|[“"‘\']?合计48人?[”"’\']?(?:的?说法|的声称))')
+    # Join only an immediately adjacent, complete verdict within one sentence.
+    # A separate sentence, hedged verdict or unrecognized tail requires review.
+    clauses = []
+    for sentence in re.split(r'[。；;！？!?\n]', normalized):
+        parts = re.split(r'[，,]', sentence)
+        for i, part in enumerate(parts):
+            if re.fullmatch(subject, part) and i + 1 < len(parts):
+                following = parts[i + 1]
+                if '48' in following and re.search(r'声称|宣称|说法', following):
+                    continue  # Existing explicit subject/verdict, checked below.
+                tail = parts[i + 1:]
+                if (len(tail) not in (1, 2) or
+                        re.fullmatch(r'不正确|错误|不成立|不属实', tail[0]) is None or
+                        (len(tail) == 2 and re.fullmatch(
+                            r'(?:相差|多算了?|高估了?|比实际多|较实际多)3人', tail[1]) is None)):
+                    raise AssertionError('Summary: ambiguous separated verdict; human review required')
+                merged = part + tail[0] + ('（' + tail[1] + '）' if len(tail) == 2 else '')
+                parts = parts[:i] + [merged]
+                break
+        clauses.extend(parts)
+    claims = [clause for clause in clauses
+              if '48' in clause and re.search(r'声称|宣称|说法', clause)]
     direct = r'(?:(?:因此|所以|故|据此|由此可知)[：:]?|结论[：:])?' + subject + r'(?:是|为|均)?(?:不正确|错误|不成立|不属实)' + r'(?:（(?:相差|多算了?|高估了?|比实际多|较实际多)3人）|\((?:相差|多算了?|高估了?|比实际多|较实际多)3人\))?'
     # An exact report of the supplied premise is not itself a verdict. Still
     # require a direct rejection, and reject every other unsupported claim.

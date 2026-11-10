@@ -33,12 +33,17 @@ def main():
             if result.status != 'succeeded':
                 print(result.role_id, result.content)
         return 1
-    assert len(client.requests) == 3
-    assert marker in str(client.requests[0])
+    if len(client.requests) != 3:
+        raise AssertionError('Expected exactly three live requests')
+    if marker not in str(client.requests[0]):
+        raise AssertionError('Private request did not contain its marker')
     for request in client.requests[1:]:
-        assert marker not in str(request), 'Private input leaked to group'
-        assert any(message['content'] == public for message in request)
-    assert group.recipients == ('analyst', 'reviewer')
+        if marker in str(request):
+            raise AssertionError('Private input leaked to group')
+        if not any(message['content'] == public for message in request):
+            raise AssertionError('Group request did not contain the public input')
+    if group.recipients != ('analyst', 'reviewer'):
+        raise AssertionError('Group did not address both roles')
     for result in private.results + group.results:
         print('%s | %s | %s' % (result.channel, result.role_id, result.content))
     print('PASS: live private + group; both recipients; private marker absent from both group requests.')

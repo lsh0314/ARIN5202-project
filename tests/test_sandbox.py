@@ -1,10 +1,33 @@
 import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 from multiagent.sandbox import ExecutionSession
 
 
 class SandboxTests(unittest.TestCase):
+    def test_docker_text_round_trip_is_utf8_independent_of_host_locale(self):
+        run = subprocess.run
+        text = '\u8f93\u5165\u6570\u636e\uff1a12 18 15\n'
+        worker = (
+            'import sys\n'
+            'data = sys.stdin.buffer.read()\n'
+            'sys.stdout.buffer.write(data)\n'
+            'sys.stderr.buffer.write("\\u6838\\u5bf9\\u5b8c\\u6210".encode("utf-8"))\n'
+        )
+
+        def local_worker(args, **kwargs):
+            self.assertEqual(args, ['docker', 'run', 'fixture'])
+            kwargs.setdefault('encoding', 'ascii')
+            return run([sys.executable, '-B', '-c', worker], **kwargs)
+
+        with patch('multiagent.sandbox.subprocess.run', side_effect=local_worker):
+            result = ExecutionSession()._docker(['run', 'fixture'], input=text)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, text)
+        self.assertEqual(result.stderr, '\u6838\u5bf9\u5b8c\u6210')
+
+
     def session(self):
         s = ExecutionSession()
         s.volumes = {r: 'test-' + r for r in s.roles}

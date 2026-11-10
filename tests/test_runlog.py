@@ -25,6 +25,130 @@ class SteppingClock:
 
 
 class RunLogTests(unittest.TestCase):
+    def test_script_entries_report_storage_initialization_failure_before_execution(self):
+        for group in (False, True):
+            for stage, error in (
+                    ('initialize', PermissionError('database directory is not writable')),
+                    ('initialize', sqlite3.OperationalError('unable to open database file')),
+                    ('start', sqlite3.OperationalError('database is locked'))):
+                with self.subTest(group=group, stage=stage, error=type(error).__name__):
+                    module = 'multiagent.__main__' if group else 'multiagent.sandbox'
+                    with patch(module + '.SQLiteRunLog') as storage, \
+                            patch(module + '.ExecutionSession') as execution, \
+                            patch('multiagent.__main__.load_env'), \
+                            patch('multiagent.__main__.HKGAIClient') as provider, \
+                            redirect_stdout(io.StringIO()), \
+                            redirect_stderr(io.StringIO()) as err:
+                        if stage == 'initialize':
+                            storage.side_effect = error
+                        else:
+                            storage.return_value.start.side_effect = error
+                        if group:
+                            code = chat_main(['--message', 'hello', '--script', 'fixture.py'])
+                        else:
+                            code = sandbox_main(['--script', 'fixture.py'])
+                    self.assertEqual(code, 1)
+                    self.assertIn('任务存储初始化失败', err.getvalue())
+                    self.assertIn('任务未启动', err.getvalue())
+                    execution.assert_not_called()
+                    storage.return_value.finish.assert_not_called()
+                    storage.return_value.get.assert_not_called()
+                    provider.return_value.complete.assert_not_called()
+
+
+    def test_runlog_cli_reports_cyclic_records_instead_of_looping(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = SQLiteRunLog(Path(directory) / 'runs.sqlite3')
+            log.start('self-parent', 'self-parent', 'analyst')
+            with patch('multiagent.runlog.SQLiteRunLog', return_value=log), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as caught:
+                    runlog_main(['self-parent'])
+            self.assertEqual(caught.exception.code, 1)
+            self.assertIn('self-parent', err.getvalue())
+
+
+    def test_runlog_cli_shows_nested_delegations_and_tools_without_other_roots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = SQLiteRunLog(Path(directory) / 'runs.sqlite3', clock=SteppingClock())
+            tasks = (
+                ('root', None, 'orchestrator'),
+                ('lead', 'root', 'analyst'),
+                ('delegate', 'lead', 'reviewer'),
+                ('tool', 'delegate', 'reviewer'),
+                ('lead-tool', 'lead', 'analyst'),
+                ('unrelated', None, 'orchestrator'),
+            )
+            for task, parent, owner in tasks:
+                log.start(task, parent, owner)
+                log.finish(task, 'succeeded')
+            for selected, expected in (
+                    ('root', ('root', 'lead', 'delegate', 'tool', 'lead-tool')),
+                    ('delegate', ('delegate', 'tool'))):
+                with self.subTest(selected=selected), \
+                        patch('multiagent.runlog.SQLiteRunLog', return_value=log), \
+                        redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(runlog_main([selected]), 0)
+                ids = [line.split(': ', 1)[1] for line in output.getvalue().splitlines()
+                       if line.startswith('任务编号: ')]
+                self.assertEqual(ids, list(expected))
+                self.assertNotIn('unrelated', output.getvalue())
+                if selected == 'root':
+                    self.assertIn('层级 3', output.getvalue())
+
+
+    def test_sandbox_cli_interrupt_marks_tasks_failed_and_cleans_resources(self):
+        for stage in ('initialization', 'execution'):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as directory:
+                log = SQLiteRunLog(Path(directory) / 'runs.sqlite3')
+                script = Path(directory) / 'script.py'
+                script.write_text('pass\n', encoding='utf-8')
+                calls = []
+                interrupted = False
+
+                def docker(args, **kwargs):
+                    nonlocal interrupted
+                    calls.append(args)
+                    if (not interrupted and args[0] == 'run' and
+                            (stage == 'initialization' or 'input' in kwargs)):
+                        interrupted = True
+                        raise KeyboardInterrupt
+                    return subprocess.CompletedProcess(args, 0, '', '')
+
+                out, err = io.StringIO(), io.StringIO()
+                with patch('multiagent.sandbox.SQLiteRunLog', return_value=log), \
+                        patch('multiagent.sandbox.uuid4',
+                              side_effect=[UUID(int=7), UUID(int=8), UUID(int=9)]), \
+                        patch.object(ExecutionSession, '_docker', side_effect=docker), \
+                        redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(sandbox_main(['--script', str(script),
+                                                   '--to', 'analyst']), 130)
+                root = log.get(str(UUID(int=7)))
+                self.assertEqual(root.status, 'failed')
+                self.assertIsNotNone(root.ended_at)
+                self.assertIn('KeyboardInterrupt', root.error)
+                self.assertIn('failed', out.getvalue())
+                self.assertTrue(err.getvalue().strip())
+                self.assertTrue(any(args[:2] == ['volume', 'rm'] for args in calls))
+                if stage == 'execution':
+                    child, = log.children(root.task_id)
+                    self.assertEqual(child.status, 'failed')
+                    self.assertTrue(any(args[:2] == ['rm', '-f'] for args in calls))
+
+
+    def test_sandbox_cli_interrupt_during_script_read_is_persisted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = SQLiteRunLog(Path(directory) / 'runs.sqlite3')
+            with patch('multiagent.sandbox.SQLiteRunLog', return_value=log), \
+                    patch('multiagent.sandbox.uuid4', return_value=UUID(int=7)), \
+                    patch.object(Path, 'read_text', side_effect=KeyboardInterrupt), \
+                    patch('multiagent.sandbox.ExecutionSession') as execution, \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(sandbox_main(['--script', 'fixture.py']), 130)
+            self.assertEqual(log.get(str(UUID(int=7))).status, 'failed')
+            execution.assert_not_called()
+
+
     def test_group_script_shares_chat_task_id_and_runs_only_supplied_source(self):
         with tempfile.TemporaryDirectory() as directory:
             log = SQLiteRunLog(Path(directory) / 'runs.sqlite3')

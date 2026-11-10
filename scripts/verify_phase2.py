@@ -308,7 +308,7 @@ def check_live_numbers(stdout, total, average):
 
 
 def check_memory_reference(reason, memories):
-    references = re.findall(r'\bmemory_id\s*[=:：]\s*(\d+(?:\s*[,，]\s*\d+)*)', reason, re.I)
+    references = re.findall(r'(?<![A-Za-z0-9_])memory_id\s*[=:：]\s*(\d+(?:\s*[,，]\s*\d+)*)', reason, re.I)
     cited = {value for reference in references for value in re.findall(r'\d+', reference)}
     require(cited & {str(m['memory_id']) for m in memories},
             'Model did not explicitly cite memory_id; human review required')
