@@ -708,3 +708,8 @@ langgraph14、verification12项通过。两份原响应真实Docker回放均通�
 langgraph14项本地通过。证据：evidence/windows_ci_2026-11-11/。
 本次未重跑课程模型；变更仅涉及测试环境、测试连接清理和CLI输出编码。
 跨平台最终结果以此修复提交对应的GitHub Actions为准，不能以本地通过代替Windows通过。
+
+后续CI运行42861526994确认原20个SSL错误和数据库清理错误消失，但轨迹测试读回UTF-8文件时
+仍使用Windows默认编码，导致1个错误及新增回归的1个失败。现明确以UTF-8读取轨迹；
+新增回归同时以EncodingWarning作为错误，确保在macOS也能发现遗漏的文件编码。
+read_before.log在修复前复现，read_after.log通过；保留两次CI失败记录，不跳过测试。

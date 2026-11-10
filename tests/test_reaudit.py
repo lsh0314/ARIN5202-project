@@ -46,7 +46,7 @@ class TraceRaceTests(unittest.TestCase):
                     thread.join(10)
                 self.assertFalse(thread.is_alive())
             self.assertEqual(exits, [2])
-            text = (log.path.parent / 'traces' / 'root.md').read_text()
+            text = (log.path.parent / 'traces' / 'root.md').read_text(encoding='utf-8')
             self.assertIn('human_response', text)
             self.assertIn('finished', text)
             self.assertEqual(log.get('root').status, 'succeeded')

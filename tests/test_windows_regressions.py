@@ -43,7 +43,8 @@ class WindowsRegressions(unittest.TestCase):
 
     def test_direct_task_entry_with_cp1252_output_keeps_trace_and_result(self):
         env = dict(os.environ, PYTHONIOENCODING='cp1252')
-        result = subprocess.run([sys.executable, '-B', '-m', 'unittest', 'discover',
+        result = subprocess.run([sys.executable, '-B', '-X', 'warn_default_encoding',
+                                 '-W', 'error::EncodingWarning', '-m', 'unittest', 'discover',
                                  '-s', 'tests', '-p', 'test_reaudit.py'],
                                 env=env, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
