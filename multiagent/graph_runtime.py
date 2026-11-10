@@ -1,0 +1,460 @@
+"""Shared LangGraph execution engine.
+
+The graph owns scheduling/checkpoints; frames hold only role-private task data.
+HumanStore is a one-shot authorization ledger, not an alternative scheduler.
+Only an explicit, published human interrupt can be resumed by the public API.
+"""
+import copy
+import json
+import sqlite3
+from contextlib import contextmanager, closing
+from typing import TypedDict
+from uuid import uuid4
+
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
+
+from .chat import TaskResult, Turn
+from .graph_prompts import ACCEPT, HUMAN_ACTIONS, PLAIN_ACCEPT
+from .human import ApprovalPreviewChanged, HumanStateError, canonical, digest
+
+
+class GraphState(TypedDict):
+    snapshot: dict
+
+
+class GraphRuntimeMixin:
+    human_enabled = False
+    graph_version = 1
+
+    @contextmanager
+    def _graph(self):
+        # Separate tables in the same per-user database; no cloud service/provider.
+        with closing(sqlite3.connect(str(self.log.path), check_same_thread=False)) as connection:
+            saver = SqliteSaver(connection)
+            builder = StateGraph(GraphState)
+            nodes = ('negotiate', 'open_workspace', 'accept', 'choose', 'tool',
+                     'delegate', 'finish', 'fail', 'reject', 'prepare_wait',
+                     'wait', 'human_response')
+            for name in nodes:
+                builder.add_node(name, self._node(getattr(self, '_graph_' + name)))
+            builder.add_edge(START, 'negotiate')
+            builder.add_edge('negotiate', 'open_workspace')
+            builder.add_edge('open_workspace', 'accept')
+            builder.add_conditional_edges('accept', lambda s: s['snapshot']['route'],
+                                          ['choose', 'prepare_wait', 'reject'])
+            builder.add_conditional_edges('choose', lambda s: s['snapshot']['action']['action'],
+                                          {n: n for n in ('tool', 'delegate', 'finish', 'fail')} |
+                                          {'clarify': 'prepare_wait', 'critical': 'prepare_wait'})
+            builder.add_edge('tool', 'choose')
+            builder.add_edge('delegate', 'accept')
+            builder.add_conditional_edges('finish', lambda s: 'choose' if s['snapshot']['frames'] else END,
+                                          ['choose', END])
+            builder.add_edge('reject', 'choose')
+            builder.add_edge('fail', END)
+            builder.add_edge('prepare_wait', 'wait')
+            builder.add_edge('wait', 'human_response')
+            builder.add_conditional_edges('human_response', lambda s: s['snapshot']['route'],
+                                          ['accept', 'choose', 'prepare_wait', END])
+            yield builder.compile(checkpointer=saver)
+
+    def _node(self, function):
+        def execute(state):
+            # Every model/tool node sees only the selected role's projection,
+            # never the graph-wide snapshot containing other roles' private data.
+            self.state = copy.deepcopy(state['snapshot'])
+            self.events = self.state['events']
+            self.steps = self.state['steps']
+            self.max_steps, self.max_depth = self.state['max_steps'], self.state['max_depth']
+            function()
+            self.state['events'], self.state['steps'] = self.events, self.steps
+            return {'snapshot': self.state}
+        return execute
+
+    def _config(self, root):
+        # Graph steps include non-model nodes; the existing model-call budget is
+        # authoritative. This bound accommodates all nodes without resetting it.
+        return {'configurable': {'thread_id': root},
+                'recursion_limit': self.max_steps * 12 + 40,
+                'callbacks': []}
+
+    def _invoke(self, graph, value, config):
+        result = graph.invoke(value, config, durability='sync')
+        self.state = result['snapshot']
+        self.events, self.steps = self.state['events'], self.state['steps']
+        if result.get('__interrupt__'):
+            # Publish only AFTER durable graph persistence succeeds. No graph
+            # writes/readbacks follow the successful authorization-ledger commit.
+            saved = graph.get_state(self._config(self.state['root_id']))
+            checkpoint = copy.deepcopy(self.state)
+            checkpoint['graph_config'] = saved.config
+            frame = checkpoint['frames'][-1]
+            waiting = checkpoint['waiting']
+            request = self.store.pause(checkpoint, frame, waiting['kind'],
+                                       waiting['payload'], waiting['request_id'])
+            return self._waiting_turn(frame, request)
+        result = self.state['result']
+        if result['status'] == 'succeeded':
+            self.log.finish(result['root'], 'succeeded')
+        return Turn(result['root'], tuple(self.roles), 'task', result['status'], (
+            TaskResult(result['task'], result['parent'], result['role'], ('human',),
+                       'task', result['status'], result['text']),))
+
+    def run(self, goal):
+        self.text(goal)
+        self.events, self.steps, self.execution = [], 0, None
+        self._execution_context, self._workspace_closed = None, False
+        root = str(uuid4())
+        self.state = {'version': self.graph_version, 'root_id': root, 'goal': goal,
+                      'frames': [], 'events': self.events, 'steps': 0,
+                      'max_steps': self.max_steps, 'max_depth': self.max_depth,
+                      'human_enabled': self.human_enabled}
+        self.log.start(root, None, 'orchestrator')
+        self.event('started', root, 'orchestrator', goal=goal)
+        try:
+            with self._graph() as graph:
+                return self._invoke(graph, {'snapshot': self.state}, self._config(root))
+        except BaseException as exc:
+            return self._failed(exc)
+
+    def resume(self, request_id, decision, answer=None):
+        if not self.human_enabled:
+            raise HumanStateError('Human recovery is not enabled')
+        # Validate checkpoint compatibility BEFORE claiming; legacy requests remain
+        # available to the original version, with no volumes or approvals touched.
+        old = self.store.get(request_id)
+        checkpoint = json.loads(old['checkpoint'])
+        if checkpoint.get('version') != self.graph_version or 'graph_config' not in checkpoint:
+            raise HumanStateError('Legacy checkpoint: resume with the original pre-LangGraph version')
+        with self._graph() as graph:
+            config = checkpoint['graph_config']
+            saved = graph.get_state(config)
+            expected = {k: v for k, v in checkpoint.items() if k != 'graph_config'}
+            if (digest(saved.values.get('snapshot')) != digest(expected)
+                    or saved.next != ('wait',)
+                    or config['configurable']['thread_id'] != old['root_id']):
+                raise HumanStateError('Graph checkpoint changed; nothing executed')
+            # The ledger checks hashes and claims one time before graph execution.
+            row, checkpoint, decision = self.store.claim(request_id, decision, answer)
+            self.state = expected
+            self.execution = None
+            self._execution_context, self._workspace_closed = None, False
+            self.events, self.steps = expected['events'], expected['steps']
+            self.max_steps, self.max_depth = expected['max_steps'], expected['max_depth']
+            config = dict(config, recursion_limit=self.max_steps * 12 + 40, callbacks=[])
+            try:
+                return self._invoke(graph, Command(resume={'request_id': request_id,
+                    'decision': decision, 'answer': answer, 'row': row}), config)
+            except BaseException as exc:
+                self.store.complete(request_id, 'failed')
+                return self._failed(exc)
+
+    def _graph_negotiate(self):
+        lead, proposals = self.negotiate(self.state['goal'], self.state['root_id'])
+        self.state['lead'], self.state['proposals'] = lead, proposals
+
+    def _graph_open_workspace(self):
+        self._execution_context = self.execution_factory(run_log=self.log, root_task_id=self.state['root_id'])
+        self.execution = self._execution_context.__enter__()
+        self.state['frames'].append(self._frame(self.state['lead'], self.state['goal'],
+            self.state['root_id'], 'human', [], self.state['proposals']))
+
+    def _frame(self, role, goal, parent, recipient, ancestors, proposals=None):
+        task_id = str(uuid4())
+        self.log.start(task_id, parent, role)
+        try:
+            memories = [item.context() for item in self.memory.retrieve(role, goal)]
+        except Exception as exc:
+            self.log.finish(task_id, 'failed', str(exc))
+            raise
+        self.event('memory_retrieved', task_id, role, memories=memories)
+        return {'task_id': task_id, 'parent_id': parent, 'role': role, 'goal': goal,
+                'recipient': recipient, 'ancestors': ancestors,
+                'context': {'goal': goal, 'task_id': task_id, 'deliver_to': recipient,
+                    'proposals': proposals or {}, 'history': [], 'human_answers': [],
+                    'private_experiences': memories,
+                    'delegation_targets': [r for r in self.roles if r != role and r not in ancestors]},
+                'evidence': {}, 'revision': 0, 'observed': {}, 'pending': None,
+                'unresolved_rejections': []}
+
+    def _graph_accept(self):
+        from .orchestrator import ACCEPTANCE_SCHEMA
+        frame = self.state['frames'][-1]
+        value = self.ask(frame['role'], frame['task_id'], ACCEPT if self.human_enabled else PLAIN_ACCEPT,
+                         frame['context'], self.validate_acceptance, ACCEPTANCE_SCHEMA)
+        if not value['accept']:
+            self.state['action'] = {'action': 'clarify', 'question': value['reason']}
+            self.state['wait_return'] = 'accept'
+            self.state['route'] = 'prepare_wait' if self.human_enabled else 'reject'
+            return
+        self.event('accepted', frame['task_id'], frame['role'],
+                   parent_task_id=frame['parent_id'], recipient=frame['recipient'])
+        self.state['route'] = 'choose'
+
+    def _graph_choose(self):
+        from .orchestrator import ACTION_PROTOCOL
+        frame = self.state['frames'][-1]
+        frame['context']['available_evidence_ids'] = list(frame['evidence'])
+        if self.human_enabled:
+            frame['context']['critical_tools'] = list(self.gateway.adapters)
+        self.state['action'] = self.ask(frame['role'], frame['task_id'],
+            ACTION_PROTOCOL + (HUMAN_ACTIONS if self.human_enabled else ''), frame['context'],
+            validator=lambda value: self._validate(value, frame))
+        self.state['wait_return'] = 'choose'
+
+    def _validate(self, value, frame):
+        from .orchestrator import ProtocolError
+        kind = value.get('action')
+        if kind == 'clarify' and self.human_enabled:
+            self.fields(value, ('action', 'question'))
+            self.text(value['question'])
+            return
+        if kind == 'critical' and self.human_enabled:
+            self.fields(value, ('action', 'operation', 'target', 'content'))
+            if value['operation'] not in self.gateway.adapters:
+                raise ProtocolError('Critical tool is not connected; cannot execute or promise it')
+            self.text(value['target'])
+            if value['content'] is not None:
+                self.file_content(value['content'])
+            return
+        self.validate_action(value, frame['role'], len(frame['ancestors']), tuple(frame['ancestors']), frame['evidence'])
+        if kind == 'finish' and frame['unresolved_rejections']:
+            raise ProtocolError('仍有未恢复的拒单。修订后重新委派取得成功交付，或用 fail 结束。')
+        if kind == 'finish' and frame['recipient'] == 'human':
+            runs = {key for key, e in frame['evidence'].items() if e['owner'] != frame['role'] and e['operation'] == 'run'}
+            if runs and not runs.intersection(value['evidence_ids']):
+                raise ProtocolError('最终 evidence_ids 必须引用子角色交付的真实 run 结果。')
+        if kind == 'tool' and value['operation'] in ('create', 'read'):
+            key = canonical([value['operation'], value['path'], value['content'], frame['revision']])
+            if key in frame['observed']:
+                raise ProtocolError('文件状态未改变，不重复执行；请使用已有结果或修改后继续。')
+
+    def _graph_tool(self):
+        self._tool(self.state['frames'][-1], self.state['action'])
+
+    def _graph_delegate(self):
+        frame, action = self.state['frames'][-1], self.state['action']
+        child = self._frame(action['to'], action['goal'], frame['task_id'], frame['role'],
+                            frame['ancestors'] + [frame['role']])
+        self.event('delegated', frame['task_id'], frame['role'], child_task_id=child['task_id'],
+                   recipient=child['role'], goal=child['goal'])
+        self.state['frames'].append(child)
+
+    def _graph_reject(self):
+        from .orchestrator import TaskRejected
+        frame = self.state['frames'][-1]
+        reason = self.state['action']['question']
+        self.log.finish(frame['task_id'], 'failed', reason)
+        self.remember(frame['role'], frame['goal'], frame['task_id'], rejection=reason)
+        if len(self.state['frames']) == 1:
+            raise TaskRejected('角色拒绝接单：' + reason)
+        self.state['frames'].pop()
+        parent = self.state['frames'][-1]
+        parent['unresolved_rejections'].append(frame['task_id'])
+        parent['context']['history'].append({'rejected_task': frame['task_id'], 'recipient': frame['role'],
+            'goal': frame['goal'], 'status': 'rejected',
+            'notice': '子角色未接单。检查已发送目标与授权输入，在剩余预算内修订后重新委派；不提供私有诊断。'})
+        self.event('delegation_rejected', parent['task_id'], parent['role'],
+                   child_task_id=frame['task_id'], recipient=frame['role'])
+
+    def _graph_fail(self):
+        from .orchestrator import ProtocolError
+        frame, reason = self.state['frames'][-1], self.state['action']['reason']
+        self.log.finish(frame['task_id'], 'failed', reason)
+        self.remember(frame['role'], frame['goal'], frame['task_id'], rejection=reason)
+        raise ProtocolError('角色报告无法完成：' + reason)
+
+    def _graph_finish(self):
+        from .orchestrator import ProtocolError
+        frame, action = self.state['frames'][-1], self.state['action']
+        selected = {key: frame['evidence'][key] for key in action['evidence_ids']}
+        self.log.finish(frame['task_id'], 'succeeded')
+        self.event('finished', frame['task_id'], frame['role'], recipient=frame['recipient'],
+                   text=action['text'], evidence=selected)
+        self.state['frames'].pop()
+        if not self.state['frames']:
+            self._close_workspace()
+            text = action['text']
+            if selected:
+                text += '\n\n实际工具输出（原样）：\n' + json.dumps(selected, ensure_ascii=False, indent=2)
+            self.state['result'] = dict(root=self.state['root_id'], task=frame['task_id'],
+                parent=frame['parent_id'], role=frame['role'], status='succeeded', text=text)
+            return
+        parent = self.state['frames'][-1]
+        if frame['parent_id'] != parent['task_id'] or frame['recipient'] != parent['role']:
+            raise ProtocolError('Restored parent/child delivery mismatch')
+        parent['evidence'].update(selected)
+        parent['context']['history'].append({'delegated_task': frame['task_id'], 'sender': frame['role'],
+                                            'text': action['text'], 'evidence': selected})
+        self.event('delivered', frame['task_id'], frame['role'], recipient=parent['role'],
+                   text=action['text'], evidence=selected)
+        if parent['unresolved_rejections']:
+            self.event('delegation_recovered', parent['task_id'], parent['role'],
+                rejected_task_ids=list(parent['unresolved_rejections']), replacement_task_id=frame['task_id'])
+            parent['unresolved_rejections'].clear()
+
+    def _graph_prepare_wait(self):
+        frame, action = self.state['frames'][-1], self.state['action']
+        if action['action'] == 'clarify':
+            kind, payload = 'clarify', {'question': action['question']}
+            frame['pending'] = payload
+        else:
+            kind = 'approve'
+            payload = self.state.pop('renewed_payload', None)
+            if payload is None:
+                payload = self.gateway.prepare(frame['role'], action, self.execution)
+            frame['pending'] = {'payload': payload}
+        request_id = str(uuid4())
+        self.event('human_waiting', frame['task_id'], frame['role'],
+                   request_id=request_id, kind_requested=kind)
+        self.state['workspace'] = self.execution.checkpoint()
+        self.state['waiting'] = dict(kind=kind, payload=payload, request_id=request_id)
+
+    def _graph_wait(self):
+        # This node is re-entered on resume. NO model/tool/database side effects
+        # precede interrupt, so LangGraph replay cannot duplicate any operation.
+        self.state['response'] = interrupt(self.state['waiting'])
+
+    def _graph_human_response(self):
+        response = self.state.pop('response')
+        request_id, decision, answer, row = (response[k] for k in ('request_id', 'decision', 'answer', 'row'))
+        frame = self.state['frames'][-1]
+        if (frame['task_id'] != row['task_id'] or frame['role'] != row['role']
+                or request_id != self.state['waiting']['request_id']):
+            raise HumanStateError('Request does not match paused role')
+        self.event('human_response', frame['task_id'], frame['role'], request_id=request_id, decision=decision)
+        if decision in ('reject', 'timeout'):
+            status = 'rejected' if decision == 'reject' else 'timed_out'
+            cleanup_error = self._discard_checkpoint()
+            text = '人类拒绝请求。' if decision == 'reject' else '等待人工答复已超时。'
+            if cleanup_error:
+                text += '\n工作区清理未完成：' + cleanup_error
+            turn = self._terminate(status, text)
+            self.store.complete(request_id, status)
+            self.state['result'] = dict(root=turn.task_id, task=turn.task_id, parent=None,
+                role='orchestrator', status=status, text=turn.results[0].content)
+            self.state['route'] = END
+            return
+        try:
+            self.execution = self.execution_factory.restore(self.state['workspace'], self.log, self.state['root_id'])
+        except Exception:
+            self._discard_checkpoint()
+            raise
+        pending = frame['pending']
+        if row['kind'] == 'clarify':
+            frame['context']['human_answers'].append({'question': pending['question'], 'answer': answer})
+            frame['context']['history'].append({'human_clarification': answer, 'request_id': request_id})
+        else:
+            payload = json.loads(row['payload'])
+            if canonical(pending['payload']) != canonical(payload):
+                raise HumanStateError('Pending operation changed; no execution')
+            refreshed = self.gateway.prepare(frame['role'], payload['action'], self.execution)
+            if canonical(refreshed) != canonical(payload):
+                self._renew_approval(request_id, frame, refreshed)
+                return
+            tool_id = str(uuid4())
+            self.log.start(tool_id, frame['task_id'], frame['role'])
+            try:
+                value = self.gateway.execute(request_id, self.state['root_id'], frame['task_id'],
+                                             frame['role'], payload, self.execution)
+                canonical(value)
+            except ApprovalPreviewChanged as exc:
+                self.log.finish(tool_id, 'failed', str(exc))
+                if self.store.get(request_id)['status'] != 'claimed':
+                    raise
+                self._renew_approval(request_id, frame, exc.payload)
+                return
+            except BaseException as exc:
+                self.log.finish(tool_id, 'failed', str(exc))
+                raise
+            self.log.finish(tool_id, 'succeeded')
+            frame['evidence'][tool_id] = {'owner': frame['role'], 'operation': payload['action']['operation'],
+                                         'path': payload['action']['target'], 'stdout': canonical(value)}
+            frame['context']['history'].append({'critical_result': value, 'result_id': tool_id})
+            self.event('critical_executed', frame['task_id'], frame['role'], request_id=request_id,
+                       result_id=tool_id, payload=payload, result=value)
+        frame['pending'] = None
+        self.store.complete(request_id)
+        self.state['route'] = self.state['wait_return']
+
+    def _renew_approval(self, request_id, frame, payload):
+        self.store.complete(request_id, 'superseded')
+        self.event('approval_invalidated', frame['task_id'], frame['role'], request_id=request_id)
+        self.state['renewed_payload'] = payload
+        self.state['route'] = 'prepare_wait'
+
+    def _waiting_turn(self, frame, request):
+        text = ('等待人工%s。请求编号：%s\n截止：%s\n%s' %
+                ('澄清' if request['kind'] == 'clarify' else '批准', request['request_id'], request['expires_at'],
+                 json.dumps(json.loads(request['payload']), ensure_ascii=False, indent=2)))
+        return Turn(self.state['root_id'], tuple(self.roles), 'task', 'waiting', (
+            TaskResult(frame['task_id'], frame['parent_id'], frame['role'], ('human',), 'task', 'waiting', text),))
+
+    def _discard_checkpoint(self):
+        try:
+            self.execution_factory.discard(self.state['workspace'], self.log, self.state['root_id'])
+        except Exception as exc:
+            self.event('cleanup_error', self.state['root_id'], 'orchestrator', error=str(exc))
+            return str(exc)
+
+    def _close_workspace(self):
+        if self.execution is not None and not self._workspace_closed:
+            self._workspace_closed = True
+            context = self._execution_context or self.execution
+            context.__exit__(None, None, None)
+    def _tool(self, frame, action):
+        from .orchestrator import ProtocolError
+        role, task = frame['role'], frame['task_id']
+        previous = self.execution.root_task_id
+        self.execution.root_task_id = task
+        try:
+            turn = self.execution.call_tool(role, action['operation'], action['path'], action['content'])
+        finally:
+            self.execution.root_task_id = previous
+        result, = turn.results
+        if result.role_id != role or result.parent_task_id != task:
+            raise ProtocolError('Tool identity mismatch')
+        self.event('tool', task, role, operation=action['operation'], path=action['path'],
+                   result_id=result.task_id, status=result.status, output=result.content, stdout=result.stdout)
+        self.remember(role, frame['goal'], task, result, action['operation'], action['path'])
+        if result.status == 'succeeded' and result.stdout is not None:
+            frame['evidence'][result.task_id] = {'owner': role, 'operation': action['operation'],
+                                               'path': action['path'], 'stdout': result.stdout}
+        if ((action['operation'] in ('create', 'update', 'delete') and result.status == 'succeeded') or
+                action['operation'] in ('run', 'test')):
+            frame['revision'] += 1
+        recent = {'action': action, 'result_id': result.task_id, 'status': result.status, 'output': result.content}
+        key = canonical([action['operation'], action['path'], action['content'], frame['revision']])
+        frame['observed'][key] = recent
+        frame['context']['history'].append(recent)
+        frame['context']['latest_tool_result'] = recent
+
+
+    def _terminate(self, status, text):
+        cleanup_error = None
+        if self.execution is not None:
+            try:
+                self._close_workspace()
+            except Exception as exc:
+                cleanup_error = str(exc)
+        if cleanup_error:
+            status, text = 'failed', text + '\n清理失败：' + cleanup_error
+        for frame in reversed(self.state['frames']):
+            record = self.log.get(frame['task_id'])
+            if record and record.status in ('running', 'waiting'):
+                self.log.finish(frame['task_id'], status, text)
+        root = self.state['root_id']
+        record = self.log.get(root)
+        if record and record.status in ('running', 'waiting'):
+            self.log.finish(root, status, text)
+        self.event(status, root, 'orchestrator', error=text)
+        return Turn(root, tuple(self.roles), 'task', status, (
+            TaskResult(root, None, 'orchestrator', ('human',), 'task', status, text),))
+
+
+    def _failed(self, exc):
+        turn = self._terminate('failed', '%s: %s' % (type(exc).__name__, exc))
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise exc
+        return turn

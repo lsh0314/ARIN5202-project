@@ -442,3 +442,42 @@ Windows组员可先按上面的通用命令执行，Docker验收需本人启动L
 同配置新数据库重试完成三段经验、数据题和文本题，但因数据摘要的引用数字/措辞识别仍退出1。
 实际计算45/15与重启新数据6/2正确，当前不能宣布完整自动验收通过。详情与原始证据见
 [A验收记录的uv完整复验](docs/PHASE2_A_ACCEPTANCE.md#2026-11-10-uv环境完整在线复验未完整通过)。
+
+## LangGraph 重构分支（尚未合并）
+
+`refactor/langgraph` 从本地基线 `865dd07` 分出，保留原仓库和全部作者历史。
+本分支使用 `LangGraph StateGraph` 统一普通任务与人工介入任务的调度：协商、工作区初始化、
+接单、行动选择、工具执行、委派、交付、拒单、准备等待、原生 interrupt 和答复处理是独立节点。
+原来的递归 `work()` 和人工 `_drive()` 循环已删除；模型依旧决定负责人、子任务和工具顺序。
+
+`SqliteSaver` 在任务数据库中保存图状态及待执行节点。`HumanStore` 继续承担一次性批准与请求
+账本责任：先持久化图的 interrupt，再发布待答请求，恢复时校验请求绑定的确切检查点。
+重入的 interrupt 节点没有模型调用、工具或写入副作用；真正批准执行仍经原 `CriticalGateway`。
+框架不会替代角色权限、Docker 卷身份、证据来源和关键操作前置状态校验。
+
+依赖已锁定为 LangGraph 1.2.20、langgraph-checkpoint-sqlite 3.1.3；运行仍使用 uv 管理的
+Python 3.14.7，课程 API 和模型不变。没有接入 LangSmith 云服务或其他模型供应商。
+完整依赖清单由 `uv.lock` 管理；与原版相比，框架引入了更多间接依赖。
+
+**独立试用必须选择新数据库**，不要让两个分支同时修改同一个数据库。旧版本已暂停的请求
+不会自动迁移：本分支在认领或加载工作卷前明确拒绝旧格式，应回原分支完成或拒绝这些请求。
+原版数据库与原有证据留在原目录，不复制、不改写。
+
+```sh
+# macOS / Linux，先进入重构 worktree
+export ARIN5202_RUN_DB="$PWD/evidence/langgraph-local/runs.sqlite3"
+uv sync --locked
+uv run --locked python -m multiagent --task "你的目标"
+```
+
+```powershell
+# Windows PowerShell
+$env:ARIN5202_RUN_DB = Join-Path $PWD 'evidence/langgraph-local/runs.sqlite3'
+uv sync --locked
+uv run --locked python -m multiagent --task "你的目标"
+```
+
+恢复仍使用相同数据库及原 CLI 的 `--pending`、`--answer`、`--approve`、`--reject` 参数。
+目前只开放显式人工等待的恢复，不提供任意历史检查点重放或故障后自动重试外部副作用。
+框架不会消除模型语义错误、API 故障或原摘要验收的措辞误判；本次未调整题目判定规则。
+迁移测试、局限和在线结果见 [第三轮 A 验收](docs/PHASE3_A_ACCEPTANCE.md)。

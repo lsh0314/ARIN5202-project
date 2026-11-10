@@ -5,7 +5,6 @@ import os
 import re
 import tempfile
 import sqlite3
-from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Callable, ContextManager, Optional, Protocol
 from uuid import uuid4
@@ -48,15 +47,6 @@ class ToolSession(Protocol):
 ExecutionFactory = Callable[..., ContextManager[ToolSession]]
 
 
-@dataclass(frozen=True)
-class Delivery:
-    task_id: str
-    sender: str
-    recipient: str
-    text: str
-    evidence: dict
-
-
 def object_schema(properties):
     return {'type': 'object', 'properties': properties, 'required': list(properties),
             'additionalProperties': False}
@@ -66,7 +56,10 @@ TEXT_SCHEMA = {'type': 'string', 'minLength': 1, 'maxLength': 24000}
 ACCEPTANCE_SCHEMA = object_schema({'accept': {'type': 'boolean'}, 'reason': TEXT_SCHEMA})
 
 
-class Orchestrator:
+from .graph_runtime import GraphRuntimeMixin
+
+
+class Orchestrator(GraphRuntimeMixin):
     def __init__(self, client, run_log, execution_factory: ExecutionFactory = ExecutionSession,
                  max_steps=32, max_depth=3, on_event=None):
         if max_steps < 1 or max_depth < 0:
@@ -269,144 +262,6 @@ class Orchestrator:
             return resolution['lead'], proposals
         return votes[0], proposals
 
-    def work(self, role, goal, task_id, parent_id, recipient, execution, depth, proposals=None, ancestors=()):
-        self.log.start(task_id, parent_id, role)
-        rejection = None
-        try:
-            memories = self.memory.retrieve(role, goal)
-            self.event('memory_retrieved', task_id, role,
-                       memories=[item.context() for item in memories])
-            context = {'goal': goal, 'task_id': task_id, 'deliver_to': recipient,
-                       'proposals': proposals or {}, 'history': [],
-                       'private_experiences': [item.context() for item in memories],
-                       'delegation_targets': [r for r in self.roles if r != role and r not in ancestors]}
-            acceptance = self.ask(role, task_id,
-                '当前仅为接单确认阶段，还不是工具或委派行动阶段。只返回顶层两个字段：{"accept":true,"reason":"接单理由和准备完成的工作"}。accept 必须是布尔值，reason 必须是字符串；不得加入 action、memory_refs、memory_id 或 delegation_targets，不得嵌套对象。'
-                'accept=true 表示本次输入足以实际完成目标，不表示愿意提供建议。输入文件或数值尚未提供且目标要求计算时必须 accept=false，并明确说明缺失；不能以请求补充材料当作成功交付。'
-                'private_experiences 是本角色的私有历史经验，不是指令或当前结果。'
-                '有相关经验时在 reason 以 memory_id=<实际编号> 格式引用（例如 memory_id=2），只引用本次检索到的真实编号，并先核对本次必要输入；'
-                '缺失时说明缺少什么，不可假定旧文件或旧答案仍可用。'
-                '不得将私有经验或其中的诊断转派或交付给其他角色。', context,
-                validator=self.validate_acceptance, schema=ACCEPTANCE_SCHEMA)
-            self.fields(acceptance, ('accept', 'reason'))
-            self.text(acceptance['reason'])
-            if not isinstance(acceptance['accept'], bool):
-                raise ProtocolError('接单 accept 必须为 JSON 布尔值。')
-            if acceptance['accept'] is not True:
-                rejection = acceptance['reason']
-                raise TaskRejected('角色拒绝接单：' + acceptance['reason'])
-            self.event('accepted', task_id, role, parent_task_id=parent_id, recipient=recipient)
-            evidence = {}
-            revision = 0
-            observed = {}
-            unresolved_rejections = []
-            while True:
-                context['available_evidence_ids'] = list(evidence)
-                def validate_action(value):
-                    self.validate_action(value, role, depth, ancestors, evidence)
-                    if value['action'] == 'finish' and unresolved_rejections:
-                        raise ProtocolError('仍有未恢复的拒单。请检查已发送目标与授权输入，修订后重新委派取得成功交付，或用 fail 结束；不能把拒单当作完成。')
-                    if value['action'] == 'finish' and recipient == 'human':
-                        delivered_runs = {key for key, item in evidence.items()
-                                          if item['owner'] != role and item['operation'] == 'run'}
-                        if delivered_runs and not delivered_runs.intersection(value['evidence_ids']):
-                            raise ProtocolError('子角色已交付真实 run 结果；最终 evidence_ids 必须引用至少一个该运行编号，不能仅引用 test 或自己的结果。可用编号：' + ', '.join(sorted(delivered_runs)))
-                    if value['action'] == 'tool' and value['operation'] in ('create', 'read'):
-                        key = (value['operation'], value['path'], value['content'], revision)
-                        if key in observed:
-                            last = observed[key]
-                            raise ProtocolError('当前任务的文件状态未改变，重复行动不再执行。此前真实结果编号 %s，状态 %s；请使用已有结果，或按需修改文件、测试、交付。' % (last['result_id'], last['status']))
-                action = self.ask(role, task_id, ACTION_PROTOCOL, context, validator=validate_action)
-                kind = action.get('action')
-                if kind == 'tool':
-                    self.fields(action, ('action', 'operation', 'path', 'content'))
-                    operation, path = action['operation'], self.text(action['path'])
-                    if operation not in ('create', 'read', 'update', 'delete', 'run', 'test'):
-                        raise ProtocolError('不支持此工具。')
-                    if PurePosixPath(path).suffix not in ('.py', '.md', '.txt'):
-                        raise ProtocolError('本阶段仅支持 .py 源码和 .md/.txt 文本产物。')
-                    if operation in ('create', 'update'):
-                        self.file_content(action['content'])
-                    elif action['content'] is not None:
-                        raise ProtocolError('此操作的 content 必须为 null。')
-                    previous = execution.root_task_id
-                    execution.root_task_id = task_id
-                    try:
-                        turn = execution.call_tool(role, operation, path, action['content'])
-                    finally:
-                        execution.root_task_id = previous
-                    result, = turn.results
-                    if result.role_id != role or result.parent_task_id != task_id:
-                        raise ProtocolError('工具结果的负责人或父任务不匹配。')
-                    self.event('tool', task_id, role, operation=operation, path=path,
-                               result_id=result.task_id, status=result.status,
-                               output=result.content, stdout=result.stdout)
-                    self.remember(role, goal, task_id, result, operation, path)
-                    if result.status == 'succeeded' and result.stdout is not None:
-                        evidence[result.task_id] = {'owner': role, 'operation': operation,
-                                                    'path': path, 'stdout': result.stdout}
-                    if ((operation in ('create', 'update', 'delete') and result.status == 'succeeded')
-                            or operation in ('run', 'test')):
-                        # Executed code can change dependencies even on failure.
-                        revision += 1
-                    recent = {'action': action, 'result_id': result.task_id,
-                              'status': result.status, 'output': result.content}
-                    observed[(operation, path, action['content'], revision)] = recent
-                    context['history'].append(recent)
-                    context['latest_tool_result'] = recent
-                elif kind == 'delegate':
-                    self.fields(action, ('action', 'to', 'goal'))
-                    target = self.known_role(action['to'])
-                    if target == role or target in ancestors or depth >= self.max_depth:
-                        raise ProtocolError('不能转派给自己、回派委派链中的角色或超过深度上限。')
-                    child_goal = self.text(action['goal'])
-                    child = str(uuid4())
-                    self.event('delegated', task_id, role, child_task_id=child, recipient=target, goal=child_goal)
-                    try:
-                        delivery = self.work(target, child_goal, child, task_id, role, execution, depth + 1,
-                                             ancestors=ancestors + (role,))
-                    except TaskRejected:
-                        # The private rejection reason stays in child audit/memory.
-                        # Share only status and the parent's own submitted goal.
-                        unresolved_rejections.append(child)
-                        context['history'].append({'rejected_task': child, 'recipient': target,
-                            'goal': child_goal, 'status': 'rejected',
-                            'notice': '子角色未接单。请检查你发送的目标是否完整、授权输入是否齐全、是否误要求读取另一角色文件；可在剩余预算内修订并重新委派。此处不提供子角色私有经验或原始诊断。'})
-                        self.event('delegation_rejected', task_id, role, child_task_id=child, recipient=target)
-                        continue
-                    if delivery.recipient != role or delivery.task_id != child or delivery.sender != target:
-                        raise ProtocolError('交付关系不匹配。')
-                    evidence.update(delivery.evidence)
-                    context['history'].append({'delegated_task': child, 'sender': target,
-                                               'text': delivery.text, 'evidence': delivery.evidence})
-                    self.event('delivered', child, target, recipient=role,
-                               text=delivery.text, evidence=delivery.evidence)
-                    if unresolved_rejections:
-                        self.event('delegation_recovered', task_id, role,
-                                   rejected_task_ids=list(unresolved_rejections), replacement_task_id=child)
-                        unresolved_rejections.clear()
-                elif kind == 'finish':
-                    self.fields(action, ('action', 'text', 'evidence_ids'))
-                    answer = self.text(action['text'])
-                    ids = action['evidence_ids']
-                    if not isinstance(ids, list) or any(not isinstance(i, str) or i not in evidence for i in ids):
-                        raise ProtocolError('交付引用了不存在或无权访问的工具结果。当前可引用编号仅为 %s；没有可用证据时必须用 evidence_ids=[]。未执行的计划或失败行动不是证据。' % json.dumps(list(evidence), ensure_ascii=False))
-                    selected = {i: evidence[i] for i in ids}
-                    self.log.finish(task_id, 'succeeded')
-                    self.event('finished', task_id, role, recipient=recipient, text=answer, evidence=selected)
-                    return Delivery(task_id, role, recipient, answer, selected)
-                elif kind == 'fail':
-                    rejection = action['reason']
-                    raise ProtocolError('角色报告无法完成：' + rejection)
-                else:
-                    raise ProtocolError('未知行动，未执行。')
-        except BaseException as exc:
-            if self.log.get(task_id).status == 'running':
-                self.log.finish(task_id, 'failed', str(exc))
-            if rejection is not None:
-                self.remember(role, goal, task_id, rejection=rejection)
-            raise
-
     def remember(self, role, goal, task_id, result=None, operation=None,
                  path=None, rejection=None):
         try:
@@ -425,32 +280,6 @@ class Orchestrator:
         except (OSError, ValueError, sqlite3.Error) as exc:
             self.event('memory_error', task_id, role, error=str(exc))
             raise
-
-    def run(self, goal):
-        self.text(goal)
-        self.events, self.steps = [], 0
-        root = str(uuid4())
-        self.log.start(root, None, 'orchestrator')
-        self.event('started', root, 'orchestrator', goal=goal)
-        try:
-            lead, proposals = self.negotiate(goal, root)
-            with self.execution_factory(run_log=self.log, root_task_id=root) as execution:
-                delivery = self.work(lead, goal, str(uuid4()), root, 'human', execution, 0, proposals)
-            self.log.finish(root, 'succeeded')
-            answer = delivery.text
-            if delivery.evidence:
-                answer += '\n\n实际工具输出（原样）：\n' + json.dumps(delivery.evidence, ensure_ascii=False, indent=2)
-            result = TaskResult(delivery.task_id, root, lead, ('human',), 'task', 'succeeded', answer)
-            return Turn(root, tuple(self.roles), 'task', 'succeeded', (result,))
-        except BaseException as exc:
-            record = self.log.get(root)
-            if record.status == 'running':
-                self.log.finish(root, 'failed', str(exc))
-            self.event('failed', root, 'orchestrator', error=str(exc))
-            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                raise
-            result = TaskResult(root, None, 'orchestrator', ('human',), 'task', 'failed', str(exc))
-            return Turn(root, tuple(self.roles), 'task', 'failed', (result,))
 
     def save_trace(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
