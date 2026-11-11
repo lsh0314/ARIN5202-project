@@ -25,7 +25,8 @@ LangGraph 版本作为统一基础，接下来由 **B 接⑧，C 接⑨，A 配�
 - **切换环境与数据。** 使用 `uv sync --locked` 和宿主 Python 3.14.7；不要复制其他人的 `.venv`。
   采用新的 `ARIN5202_RUN_DB` 数据库路径。旧引擎未完成的人工请求不能直接迁移为图检查点；
   有旧等待任务时先在原版本完成或明确拒绝，再切换，不删除旧数据库和证据。
-  Windows 使用 Docker Desktop Linux containers；本机测试不代表 Windows 已实测。
+  Windows 使用 Docker Desktop Linux containers；`3262924` 的三平台离线CI已通过，
+  Windows上的真实Docker与课程API仍需接手组员复验。
 
 具体版本、复验命令、结果与限制统一见 [第三轮 A 验收及交接](PHASE3_A_ACCEPTANCE.md)。
 数据题、文本题及新题批次均为组内自测，不替代课程正式题集；原新题批次 7/8 的结果保持不变。

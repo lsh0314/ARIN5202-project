@@ -6,7 +6,7 @@
 本节是当前接手入口；下文按时间保留历史记录，其中“未提交”和测试数量描述当时状态。
 2026-11-11 拉取核对时远端 main 为 `3137f4e`，它是原版和重构版的共同祖先，
 没有额外未整合的队友提交。采用保留双方父提交的合并，不重建仓库、不重写作者历史。
-本次仅准备本地 main，未经用户后续指示不推送；队友须等获准推送后才能从远端取得本版。
+已按用户授权通过 `6d1df96` 合入并推送 main；Windows兼容修复已发布至 `3262924`，队友可直接拉取接手。
 
 ### 原版对应关系与交接边界
 
@@ -20,9 +20,10 @@
 | 最终验收 | verification.py 独立检查声明属性，失败反馈在原预算内修订；results.py 从真实证据渲染数值，不把模型自述当计算结果 |
 
 原版已有测试未删除或修改来迁就迁移；新增测试覆盖图恢复、协议纠错、源码与结果验证。
-原版同一 Python 3.14.7 环境下 180 项全量离线通过；当前版本 234 项通过，人工流程 `-O` 26 项通过。
+原版同一 Python 3.14.7 环境下 180 项全量离线通过；合并前版本 234 项通过；Windows修复后的当前版本 237 项通过，人工流程 `-O` 26 项通过。
 真实 Docker 的第二轮受控联合与人工跨进程验收退出0，日志在
-`evidence/team_handoff_2026-11-11/`。本机为 macOS；Windows/Linux 配置了 CI，不能宣称本次已实机验证。
+`evidence/team_handoff_2026-11-11/`。本机为 macOS；修复后的[CI运行42862614066](https://github.com/lsh0314/ARIN5202-project/actions/runs/42862614066)
+已在macOS、Windows、Linux真实runner通过全量及三组优化模式回归；CI不包含真实Docker或课程模型调用。
 
 ### 本次完整在线复验
 
@@ -48,7 +49,7 @@
 ### 接手操作
 
 1. 拉取获准发布的 main 后运行 `uv sync --locked`，再运行
-   `uv run --locked python -m unittest discover -s tests`，预期234项通过。
+   `uv run --locked python -m unittest discover -s tests`，预期237项通过。
 2. 启动 Docker Linux containers，运行
    `uv run --locked python scripts/verify_phase2.py`，预期受控联合 PASS；
    `uv run --locked python scripts/verify_human.py --output evidence/my_human_check`，预期跨进程验收 PASS。
