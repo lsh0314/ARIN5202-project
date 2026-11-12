@@ -13,6 +13,8 @@ from .runlog import SQLiteRunLog
 from .sandbox import ExecutionSession
 from .orchestrator import Orchestrator
 from .human_orchestrator import HumanOrchestrator
+from .github_tools import configured_adapters
+from .webtools import WebTools
 
 
 HELP = '''命令：
@@ -42,9 +44,9 @@ def run_task(client, goal=None, *, human=False, request_id=None, decision=None, 
         print('[%s] %s | %s' % (event['kind'], event['role'], event['task_id']), flush=True)
     try:
         log = SQLiteRunLog()
-        orchestrator = (HumanOrchestrator(client, log, on_event=progress, human_timeout=timeout, verification_policy=verification_policy)
+        orchestrator = (HumanOrchestrator(client, log, on_event=progress, human_timeout=timeout, verification_policy=verification_policy, adapters=configured_adapters(), web_tools=WebTools())
                         if human else Orchestrator(client, log, on_event=progress, verification_policy=verification_policy))
-    except (OSError, sqlite3.Error) as exc:
+    except (OSError, sqlite3.Error, ValueError) as exc:
         print('任务存储初始化失败：%s。任务未启动。' % exc, file=sys.stderr)
         return 1
     try:

@@ -8,7 +8,7 @@ class HumanOrchestrator(Orchestrator):
     human_enabled = True
 
     def __init__(self, client, run_log, execution_factory=ExecutionSession, max_steps=32,
-                 max_depth=3, on_event=None, human_timeout=300, adapters=None, result_contract=None, verification_policy=None):
-        super().__init__(client, run_log, execution_factory, max_steps, max_depth, on_event, result_contract, verification_policy)
+                 max_depth=3, on_event=None, human_timeout=300, adapters=None, result_contract=None, verification_policy=None, web_tools=None):
+        super().__init__(client, run_log, execution_factory, max_steps, max_depth, on_event, result_contract, verification_policy, web_tools)
         self.store = HumanStore(run_log, human_timeout)
         self.gateway = CriticalGateway(self.store, adapters)

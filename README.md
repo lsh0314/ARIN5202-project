@@ -11,7 +11,7 @@
 摘要相邻分句误判与文本结尾过度归纳已修复。任务编号和保留的失败证据见 [A 最新验收记录](docs/PHASE2_A_ACCEPTANCE.md#2026-11-10-摘要分句与文本依据修复完整复验通过)。
 
 当前编排已迁移到 LangGraph，原来的角色隔离、私有经验、批准权限和步数预算继续保留。
-团队下一步是 B 的搜索/真实推送与 C 的批量评估；请先读[当前交接安排](docs/PROJECT_PLAN_SEQUENTIAL_CN.md#2026-11-11-重构后的接力安排)
+第三轮 B 的搜索/真实推送已验收，下一步是 C 的批量评估；请先读[当前交接安排](docs/PROJECT_PLAN_SEQUENTIAL_CN.md#2026-11-11-重构后的接力安排)
 和[第三轮 A 验收及接口](docs/PHASE3_A_ACCEPTANCE.md)。切换时新建任务数据库，旧引擎待处理请求不能直接恢复为图检查点。
 
 ## 当前交接版本（2026-11-11）
@@ -23,7 +23,7 @@ LangGraph 重构已合入并推送 `main`（合并提交 `6d1df96`），Windows�
 真实Docker恢复、第二轮受控联合及原课程API完整在线验收已通过，任务编号见
 [第三轮A当前交接](docs/PHASE3_A_ACCEPTANCE.md)。Windows CI为离线回归，不代表Windows上的真实Docker/在线模型已验收。
 
-下一步由B接第三轮⑧搜索、检索及获准后的真实GitHub推送，C接⑨自动评估；第三轮整体尚未完成。
+2026-11-12：B 的⑧搜索、检索及获准真实推送已完成本机验收，C 接⑨自动评估；第三轮整体尚未完成。详见[第三轮 B 验收及交接](docs/PHASE3_B_ACCEPTANCE.md)。
 旧等待请求迁移限制和新题“最终解释遗漏”的已知质量边界仍保留。下文有标注日期/基线的测试数字为历史记录。
 
 ## 组员首次配置（macOS / Windows / Linux）
@@ -564,3 +564,71 @@ uv run --locked python -m multiagent --task "计算3.5与3.75的合计费用，�
 生成提示和严格Schema仍优先要求只使用lines或content其中一种，不鼓励混合格式。
 重复键、其他未知字段、非null的content（包括空字符串、false、0）均不通过该兼容路径。
 原8道新题的7/8结果保持不变，不能用修复后结果回写旧成绩。
+
+## 第三轮⑧ B：搜索、检索和获准推送
+
+CLI 的 `/task`、`--task` 以及人工恢复入口现在注册宿主侧 search/fetch 工具。
+search 使用 Wikipedia 英文公开全文搜索，无需额外 API Key；此搜索范围在模型提示中明确说明。
+fetch 支持公共 HTTPS 的 HTML、纯文本或 JSON，可检索其他网站。结果保留来源 URL、获取时间，
+正文摘要及原始响应 SHA-256。最多读取 1 MiB，正文最多交付 16000 字符并标注截断。
+每次重定向重新验证公共地址，并连接验证过的 IP；禁止私网、回环地址和 URL 内嵌凭据。
+网页内容是待分析的数据，工具不会执行网页指令。搜索范围有限，来源本身的可靠性仍需核对。
+
+模型行动仍为 `{"action":"tool","operation":"search","path":"查询词","content":null}`，
+或 `operation="fetch"`、path 为 HTTPS URL。实际结果以角色工具子任务写入日志和证据，
+只有被角色选中交付的证据会传给其他角色。网络检索不会被保存为“测试通过”经验。
+
+GitHub 推送在可信宿主侧执行，需要配置获准使用的仓库和专用分支。例如 macOS 终端：
+
+```sh
+export ARIN5202_GITHUB_REPO="lsh0314/ARIN5202-project"
+export ARIN5202_GITHUB_BRANCH="mybranch/phase3-b-acceptance"
+export ARIN5202_RUN_DB="$PWD/evidence/langgraph-local/runs.sqlite3"
+uv run --locked python -m multiagent --task '搜索 Git 版本控制，读取 https://git-scm.com/about，写一份简短 Markdown 摘要并引用实际读取的来源。请求批准后推送 phase3-summary.md 到已配置的测试分支，报告真实提交链接。'
+```
+
+新终端恢复时必须设置同一数据库与 GitHub 配置。SSH 使用宿主 agent，需提前加载已授权的身份。
+程序采用 BatchMode，无法认证会明确失败。凭据、宿主仓库和 SSH agent 均不挂载进角色容器。
+默认基准分支是 main，可通过 ARIN5202_GITHUB_BASE 指定。目标禁止 main/master 及基准分支。
+
+模型只可请求 `action="critical", operation="github_push"`，target 是相对的 .md/.txt 路径，
+content 是完整文本。prepare 只读取远端分支，展示仓库、分支、父提交、期望旧提交和完整文本。
+批准后的 execute 在临时裸仓库构造一个直接继承批准父提交的新提交，不检出或运行仓库代码。
+使用显式旧 SHA 的 force-with-lease 和 atomic 推送，仅更新配置的单一分支。
+新建分支要求远端仍不存在；已有分支要求远端仍是批准时的 SHA。竞态导致推送失败，不自动覆盖或重试。
+Git 的成功响应确认推送完成，返回实际提交号与链接；通信中断可能结果未知，需要人工核对。
+提交作者显示为 ARIN5202 approved agent，区分系统生成产物与成员的开发提交。
+
+原有 /pending、/approve、/reject 可以审阅并决定这项操作。
+搜索检索没有远端写入，推送必须经 CriticalGateway 消费有效批准；重复恢复拒绝执行。
+准备后内容、仓库配置或前置状态变化需要新批准。直接修改宿主配置只应由可信操作者进行。
+
+### 可复验命令
+
+离线回归和受控真实 Docker 回归：
+
+```sh
+uv run --locked python -m unittest discover -s tests
+uv run --locked python scripts/verify_phase2.py
+```
+
+第三轮验收脚本分阶段运行，start 会真实搜索和检索，打印批准预览并等待，
+approve 会产生实际 GitHub 提交。默认使用团队专用分支，其他目标用 --repository/--branch 指定。
+--live 使启动及批准后续由真实 HKGAI 驱动，使用课程额度；省略时为受控决策。
+拒绝和批准用不同、未使用过的输出目录：
+
+```sh
+uv run --locked python scripts/verify_phase3.py start --live --output evidence/my_phase3_reject
+uv run --locked python scripts/verify_phase3.py reject --output evidence/my_phase3_reject
+
+uv run --locked python scripts/verify_phase3.py start --live --output evidence/my_phase3_approve
+# 审阅 start 打印的确切目标和完整内容后再执行
+uv run --locked python scripts/verify_phase3.py approve --output evidence/my_phase3_approve
+uv run --locked python scripts/verify_phase3.py repeat --output evidence/my_phase3_approve
+```
+
+验收核对拒绝后的远端分支状态、批准后的实际提交及远端文件内容，以及重复批准的拒绝。
+验收请求有效期为一小时，过期后须重新启动新任务。完整轨迹、数据库及批准预览保留在
+各自 evidence 目录，供本地核查，已由 Git 忽略。摘要质量和来源支持程度仍需人工复核。
+
+本轮实现、真实提交、失败记录及给 C 的接口说明见 [第三轮 B 验收及交接](docs/PHASE3_B_ACCEPTANCE.md)。

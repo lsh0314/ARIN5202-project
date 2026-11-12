@@ -471,6 +471,13 @@ class GraphRuntimeMixin:
     def _tool(self, frame, action):
         from .orchestrator import ProtocolError
         role, task = frame['role'], frame['task_id']
+        if action['operation'] in ('search', 'fetch') and self.web_tools is not None:
+            result = self._web_result(frame, action)
+        else:
+            result = self._workspace_result(role, task, action)
+        self._record_tool(frame, action, result)
+
+    def _workspace_result(self, role, task, action):
         previous = self.execution.root_task_id
         self.execution.root_task_id = task
         try:
@@ -478,11 +485,34 @@ class GraphRuntimeMixin:
         finally:
             self.execution.root_task_id = previous
         result, = turn.results
+        return result
+
+    def _web_result(self, frame, action):
+        from .webtools import RetrievalError
+        task_id = str(uuid4())
+        self.log.start(task_id, frame['task_id'], frame['role'])
+        try:
+            output = canonical(self.web_tools.call(action['operation'], action['path']))
+        except (RetrievalError, ValueError) as exc:
+            self.log.finish(task_id, 'failed', str(exc))
+            return TaskResult(task_id, frame['task_id'], frame['role'], (frame['role'],),
+                              'task', 'failed', str(exc), stdout=None)
+        except BaseException as exc:
+            self.log.finish(task_id, 'failed', type(exc).__name__)
+            raise
+        self.log.finish(task_id, 'succeeded')
+        return TaskResult(task_id, frame['task_id'], frame['role'], (frame['role'],),
+                          'task', 'succeeded', output, stdout=output)
+
+    def _record_tool(self, frame, action, result):
+        from .orchestrator import ProtocolError
+        role, task = frame['role'], frame['task_id']
         if result.role_id != role or result.parent_task_id != task:
             raise ProtocolError('Tool identity mismatch')
         self.event('tool', task, role, operation=action['operation'], path=action['path'],
                    result_id=result.task_id, status=result.status, output=result.content, stdout=result.stdout)
-        self.remember(role, frame['goal'], task, result, action['operation'], action['path'])
+        if action['operation'] not in ('search', 'fetch'):
+            self.remember(role, frame['goal'], task, result, action['operation'], action['path'])
         if result.status == 'succeeded' and result.stdout is not None:
             frame['evidence'][result.task_id] = {'owner': role, 'operation': action['operation'],
                                                'path': action['path'], 'stdout': result.stdout}

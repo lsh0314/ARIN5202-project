@@ -109,9 +109,10 @@ from .graph_runtime import GraphRuntimeMixin
 
 class Orchestrator(GraphRuntimeMixin):
     def __init__(self, client, run_log, execution_factory: ExecutionFactory = ExecutionSession,
-                 max_steps=32, max_depth=3, on_event=None, result_contract=None, verification_policy=None):
+                 max_steps=32, max_depth=3, on_event=None, result_contract=None, verification_policy=None, web_tools=None):
         if max_steps < 1 or max_depth < 0:
             raise ValueError('Invalid orchestration limits')
+        self.web_tools = web_tools
         self.client, self.log = client, run_log
         self.memory = SQLiteRoleMemory(run_log)
         self.execution_factory = execution_factory
@@ -143,6 +144,11 @@ class Orchestrator(GraphRuntimeMixin):
                   '先检查当前输入，不复用历史数值，不向其他角色转发私有经验或诊断。\n%s') % (
                       self.roles[role].name, role, self.roles[role].instructions,
                       '; '.join(r.id + ': ' + r.instructions for r in ROLES), instruction)
+        if self.web_tools is not None:
+            prompt += '\nAdditional trusted host tools: ' + self.web_tools.description
+        if getattr(self, 'human_enabled', False) and hasattr(self, 'gateway'):
+            for adapter in self.gateway.adapters.values():
+                prompt += '\n' + getattr(adapter, 'description', '')
         messages = [{'role': 'system', 'content': prompt},
                     {'role': 'user', 'content': json.dumps(context, ensure_ascii=False)}]
         for attempt in range(2):
@@ -262,6 +268,9 @@ class Orchestrator(GraphRuntimeMixin):
             self.fields(value, ('action', 'operation', 'path', 'lines' if 'lines' in value else 'content'))
             path = self.text(value['path'])
             content = tool_content(value)
+            if value['operation'] in ('search', 'fetch') and self.web_tools is not None:
+                self.web_tools.validate(value['operation'], path, content)
+                return
             if PurePosixPath(path).suffix not in ('.py', '.md', '.txt'):
                 raise ProtocolError('仅支持 .py/.md/.txt 文件。')
             if value['operation'] in ('create', 'update'):
@@ -421,5 +430,5 @@ report.version 为 numeric-v1；metrics 每项为 name、evidence_id、field、u
 数值证据 stdout 使用一个 JSON 对象，或每行唯一 name=number；不要在这些机器字段外混入解释文字。仍须实际计算和测试，不能把用户的原声称直接当作计算结果。程序会从已授权且已选择的真实 run 证据读取字段，用户最终收到 Markdown/纯文本。
 Python create/update 也支持用 lines 字符串数组代替 content，每项是完整一行（保留缩进，不含换行符），程序用真实换行连接。lines 与 content 互斥；写入前编译检查，语法错误会给出行列位置，不能把预检当成真实 test 成功。
 失败工具可修复后再试，不得把失败当成功；转派或行动次数有上限。所有文件只存活于本次任务。
-覆盖、删除仅限本次任务的临时产物；不能操作已有用户产物，也不能搜索或远端推送。
+沙箱覆盖、删除仅限本次任务的临时产物。外部能力仅限宿主明确注册的工具，未注册的能力不可调用或声称完成。
 '''
