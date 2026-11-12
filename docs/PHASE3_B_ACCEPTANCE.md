@@ -66,10 +66,27 @@ uv run --locked python scripts/verify_phase2.py
 uv run --locked python scripts/verify_phase3.py start --live --branch mybranch/phase3-b-acceptance --output evidence/c_phase3_reject_01
 uv run --locked python scripts/verify_phase3.py reject --output evidence/c_phase3_reject_01
 uv run --locked python scripts/verify_phase3.py start --live --branch mybranch/phase3-b-acceptance --output evidence/c_phase3_approve_01
-# 人工核对 start 展示的具体目标、全文及哈希后才执行：
+# 独立人工复核 sources.json 与摘要，填写 source-review.json（流程见下方）后才执行：
 uv run --locked python scripts/verify_phase3.py approve --output evidence/c_phase3_approve_01
 uv run --locked python scripts/verify_phase3.py repeat --output evidence/c_phase3_approve_01
+uv run --locked python scripts/verify_phase3.py audit --output evidence/c_phase3_approve_01
 ```
+
+2026-11-12 C 补充：新的 start 保存来源可见正文与事件，并创建未完成的 `source-review.json`。
+approve 现在要求独立人工逐项复核、填写原文引句并绑定稿件/来源摘要后才进入原批准机制；
+工具不会自动认定语义正确。详细字段与不通过时的处理见
+[C 的来源及发布核验流程](PHASE3_C_ACCEPTANCE.md#来源复核与只读发布核验的新流程)。
+audit 不读取 API 配置、不恢复任务，也不触发推送；检查原批准账本、执行事件、回执与真实 Git 对象。
+老证据缺少新增文件时不会自动补造或默认通过。
+repeat 只接受原账本中已经完成且决定为 approve 的请求；等待中的请求不能借此执行首次批准。
+start 即使在运行/预览阶段异常，也保留已获取的来源、事件及轨迹；既有输出目录仍不覆盖。
+Windows 接手补充：普通 Git 的 HTTPS 认证不等于工具的隔离 SSH 认证。当前本机已明确确认并配置
+GitHub 官方 ED25519 主机公钥，严格只读探测已通过主机校验，但用户公钥认证仍失败，配置暂缓。
+工具不会关闭校验或回显原始凭据诊断。start/approve/audit 共同核对指定搜索成功后再抓取指定页面，
+不能仅因保存了来源或含 URL 就跳过该验收步骤。
+批准后的验收还会检查最后一条向 human 的 finished 正文是否含真实回执 commit URL；
+受控客户端直接使用执行回执中的 URL，不拼造提交号。只读 audit 的 scope 仍只覆盖发布与来源复核，
+不能代替最终交付完整性检查或整个任务的成功判断。
 
 已有测试分支会产生继承现有头部的新提交，不必删除重建。多人并行时使用分别获准的测试分支。
 请求有效期一小时；恢复必须使用原输出目录。start 失败不能继续盲目 approve，先查轨迹与待处理请求。

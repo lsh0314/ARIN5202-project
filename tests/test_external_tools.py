@@ -58,6 +58,41 @@ class LocalGitAdapter(GitPushAdapter):
         return super()._git('-c', 'protocol.file.allow=always', *args, **kwargs)
 
 
+class GitTransportDiagnosticsTests(unittest.TestCase):
+    def test_transport_errors_are_actionable_without_raw_diagnostics(self):
+        adapter = GitPushAdapter('team/project', 'test/research')
+        cases = [
+            ('Host key verification failed.', 'SSH host key verification failed'),
+            ('Permission denied (publickey).', 'SSH public-key authentication failed'),
+            ('Could not resolve hostname github.com', 'Remote host name resolution failed'),
+            ('Connection timed out', 'Remote connection timed out'),
+            ('Connection refused', 'Remote connection was refused'),
+            ('An unknown failure', 'verify host authentication and remote state'),
+        ]
+        for diagnostic, expected in cases:
+            result = subprocess.CompletedProcess(
+                ['git'], 128, stdout=b'', stderr=(diagnostic + '\nPRIVATE_DIAGNOSTIC').encode())
+            with self.subTest(diagnostic=diagnostic), \
+                    patch('multiagent.github_tools.subprocess.run', return_value=result) as run, \
+                    self.assertRaises(RuntimeError) as caught:
+                adapter.refs()
+            message = str(caught.exception)
+            self.assertIn(expected, message)
+            self.assertNotIn('PRIVATE_DIAGNOSTIC', message)
+            self.assertIn('No automatic retry', message)
+            self.assertEqual(run.call_count, 1)
+            self.assertIn('BatchMode=yes', run.call_args.kwargs['env']['GIT_SSH_COMMAND'])
+            self.assertNotIn('StrictHostKeyChecking=no', run.call_args.kwargs['env']['GIT_SSH_COMMAND'])
+
+    def test_push_authentication_error_still_warns_about_unknown_remote_outcome(self):
+        adapter = GitPushAdapter('team/project', 'test/research')
+        result = subprocess.CompletedProcess(['git'], 128, b'', b'Connection timed out')
+        with patch('multiagent.github_tools.subprocess.run', return_value=result), \
+                self.assertRaises(RuntimeError) as caught:
+            adapter._git('push', '--atomic', 'unused')
+        self.assertIn('Remote outcome may be unknown', str(caught.exception))
+
+
 class GitAdapterTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

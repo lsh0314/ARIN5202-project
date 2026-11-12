@@ -25,7 +25,9 @@ LangGraph 重构已合入并推送 `main`（合并提交 `6d1df96`），Windows�
 [第三轮A当前交接](docs/PHASE3_A_ACCEPTANCE.md)。Windows CI为离线回归，不代表Windows上的真实Docker/在线模型已验收。
 
 2026-11-12：B 的⑧搜索、检索及获准真实推送已完成本机验收；C 的⑨批量评估实现及离线验收见[第三轮 C 验收](docs/PHASE3_C_ACCEPTANCE.md)。
-当前 C 工作区全量离线测试 274 项通过，评估专项普通/优化模式各 26 项通过；评分数据异常保留为失败样本后继续批次。改动尚未提交，不代表远端 CI 结果。
+⑨代码已提交到 dev（`ccaf821`），尚未完成 main 交接。当前新增来源复核及只读发布核验后，
+工作区全量离线测试 300 项通过，外部工具/发布核验联合回归普通及优化模式各 37 项通过；
+该增量随本次提交保存在 dev，未推送，不代表远端 CI 结果。
 第三轮整体联合验收和真实 HKGAI 批量题集仍待完成。B 的验收、失败记录及交接见[第三轮 B 验收](docs/PHASE3_B_ACCEPTANCE.md)。
 旧等待请求迁移限制和新题“最终解释遗漏”的已知质量边界仍保留。下文有标注日期/基线的测试数字为历史记录。
 
@@ -42,6 +44,8 @@ uv run --locked python scripts/verify_evaluation.py --output evidence/phase3_c_n
 `python -m multiagent --rescore report.json --evaluation-report rescored.json` 从持久检查点重新评分，
 不执行模型或工具。角色流程状态与独立答对率分开统计；详细输入约定、局限及课程最终提交待办见
 [第三轮 C 验收及提交核对](docs/PHASE3_C_ACCEPTANCE.md)。
+第三轮 B 的新发布验收还要求独立人工填写来源复核记录；`audit` 可只读核对批准、回执及真实远端文件。
+步骤及语义核验边界见[来源复核与只读发布核验](docs/PHASE3_C_ACCEPTANCE.md#来源复核与只读发布核验的新流程)。
 
 ## 组员首次配置（macOS / Windows / Linux）
 

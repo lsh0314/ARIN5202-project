@@ -44,15 +44,34 @@ class GitPushAdapter:
                    GIT_COMMITTER_EMAIL='arin5202-agent@example.invalid')
         env.update(extra_env or {})
         result = subprocess.run(
-            ['git', '-c', 'core.hooksPath=' + os.devnull, '-c', 'commit.gpgSign=false',
+            ['git', *(['--git-dir=' + str(cwd)] if cwd is not None else []),
+             '-c', 'core.hooksPath=' + os.devnull, '-c', 'commit.gpgSign=false',
              '-c', 'protocol.file.allow=never', *args],
-            cwd=cwd, input=data, capture_output=True, text=True,
-            encoding='utf-8', timeout=90, env=env)
+            cwd=cwd, input=data.encode('utf-8') if data is not None else None,
+            capture_output=True, timeout=90, env=env)
         if result.returncode:
             # Raw Git stderr may contain local paths/auth-helper diagnostics.
-            raise RuntimeError('Git %s failed; verify host authentication and remote state. No automatic retry.'
-                               % args[0])
-        return result.stdout if preserve_output else result.stdout.strip()
+            diagnostic = result.stderr.decode('utf-8', errors='replace').lower()
+            reason = 'verify host authentication and remote state'
+            for marker, explanation in (
+                    ('host key verification failed',
+                     'SSH host key verification failed; verify GitHub host fingerprints through an '
+                     'official channel before configuring trust; do not disable host verification'),
+                    ('permission denied (publickey)',
+                     'SSH public-key authentication failed; configure an authorized host SSH key/agent; '
+                     'HTTPS Git credentials do not authenticate this SSH transport'),
+                    ('could not resolve hostname', 'Remote host name resolution failed'),
+                    ('could not resolve host:', 'Remote host name resolution failed'),
+                    ('connection timed out', 'Remote connection timed out'),
+                    ('connection refused', 'Remote connection was refused')):
+                if marker in diagnostic:
+                    reason = explanation
+                    break
+            raise RuntimeError('Git %s failed; %s. No automatic retry. '
+                               'Remote outcome may be unknown after a write; verify the remote before retrying.'
+                               % (args[0], reason))
+        output = result.stdout.decode('utf-8')
+        return output if preserve_output else output.strip()
 
     def refs(self):
         lines = self._git('ls-remote', '--heads', self.remote,
