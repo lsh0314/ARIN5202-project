@@ -11,20 +11,37 @@
 摘要相邻分句误判与文本结尾过度归纳已修复。任务编号和保留的失败证据见 [A 最新验收记录](docs/PHASE2_A_ACCEPTANCE.md#2026-11-10-摘要分句与文本依据修复完整复验通过)。
 
 当前编排已迁移到 LangGraph，原来的角色隔离、私有经验、批准权限和步数预算继续保留。
-第三轮 B 的搜索/真实推送已验收，下一步是 C 的批量评估；请先读[当前交接安排](docs/PROJECT_PLAN_SEQUENTIAL_CN.md#2026-11-11-重构后的接力安排)
+第三轮 B 的搜索/真实推送已验收；C 的批量评估入口已实现，限制及复跑方式见[第三轮 C 验收](docs/PHASE3_C_ACCEPTANCE.md)。
+请先读[当前交接安排](docs/PROJECT_PLAN_SEQUENTIAL_CN.md#2026-11-11-重构后的接力安排)
 和[第三轮 A 验收及接口](docs/PHASE3_A_ACCEPTANCE.md)。切换时新建任务数据库，旧引擎待处理请求不能直接恢复为图检查点。
 
 ## 当前交接版本（2026-11-11）
 
 LangGraph 重构已合入并推送 `main`（合并提交 `6d1df96`），Windows修复提交为 `3262924`。
-组员拉取最新 main 后执行 `uv sync --locked`；当前全量离线测试为 **237项**。
+组员拉取最新 main 后执行 `uv sync --locked`；该交接基线全量离线测试为 **237项**。
 [三平台CI运行42862614066](https://github.com/lsh0314/ARIN5202-project/actions/runs/42862614066)
 已通过 macOS、Windows、Linux 的全量及优化模式回归。
 真实Docker恢复、第二轮受控联合及原课程API完整在线验收已通过，任务编号见
 [第三轮A当前交接](docs/PHASE3_A_ACCEPTANCE.md)。Windows CI为离线回归，不代表Windows上的真实Docker/在线模型已验收。
 
-2026-11-12：B 的⑧搜索、检索及获准真实推送已完成本机验收，C 接⑨自动评估；第三轮整体尚未完成。详见[第三轮 B 验收及交接](docs/PHASE3_B_ACCEPTANCE.md)。
+2026-11-12：B 的⑧搜索、检索及获准真实推送已完成本机验收；C 的⑨批量评估实现及离线验收见[第三轮 C 验收](docs/PHASE3_C_ACCEPTANCE.md)。
+当前 C 工作区全量离线测试 274 项通过，评估专项普通/优化模式各 26 项通过；评分数据异常保留为失败样本后继续批次。改动尚未提交，不代表远端 CI 结果。
+第三轮整体联合验收和真实 HKGAI 批量题集仍待完成。B 的验收、失败记录及交接见[第三轮 B 验收](docs/PHASE3_B_ACCEPTANCE.md)。
 旧等待请求迁移限制和新题“最终解释遗漏”的已知质量边界仍保留。下文有标注日期/基线的测试数字为历史记录。
+
+⑨复跑入口（真实 Docker、受控模型；已知样例应输出根目标 50%、角色子任务 75%）：
+
+```sh
+uv run --locked python scripts/verify_evaluation.py --output evidence/phase3_c_new_docker
+```
+
+使用此前不存在的输出目录，失败样本不得覆盖。加 `--live` 才调用真实 HKGAI，使用课程额度及本机密钥；
+当前 Windows 工作区仍缺课程密钥，尚无本轮真实模型成绩。自定义题集使用
+`python -m multiagent --evaluate cases.json --evaluation-report report.json`。
+人工等待保持 pending，按原 CLI 明确回答/批准/拒绝后，使用
+`python -m multiagent --rescore report.json --evaluation-report rescored.json` 从持久检查点重新评分，
+不执行模型或工具。角色流程状态与独立答对率分开统计；详细输入约定、局限及课程最终提交待办见
+[第三轮 C 验收及提交核对](docs/PHASE3_C_ACCEPTANCE.md)。
 
 ## 组员首次配置（macOS / Windows / Linux）
 

@@ -11,6 +11,7 @@ from contextlib import contextmanager, closing
 from typing import TypedDict
 from uuid import uuid4
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
@@ -77,7 +78,7 @@ class GraphRuntimeMixin:
             return {'snapshot': self.state}
         return execute
 
-    def _config(self, root):
+    def _config(self, root: str) -> RunnableConfig:
         # Graph steps include non-model nodes; the existing model-call budget is
         # authoritative. This bound accommodates all nodes without resetting it.
         return {'configurable': {'thread_id': root},
@@ -117,7 +118,7 @@ class GraphRuntimeMixin:
                       'human_enabled': self.human_enabled}
         self.state['result_contract'] = self.result_contract
         self.state['verification_policy'] = self.verification_policy
-        self.log.start(root, None, 'orchestrator')
+        self.log.start(root, None, 'orchestrator', kind='root')
         self.event('started', root, 'orchestrator', goal=goal)
         try:
             with self._graph() as graph:
@@ -169,7 +170,7 @@ class GraphRuntimeMixin:
 
     def _frame(self, role, goal, parent, recipient, ancestors, proposals=None):
         task_id = str(uuid4())
-        self.log.start(task_id, parent, role)
+        self.log.start(task_id, parent, role, kind='role')
         try:
             memories = [item.context() for item in self.memory.retrieve(role, goal)]
         except Exception as exc:
@@ -419,7 +420,7 @@ class GraphRuntimeMixin:
                 self._renew_approval(request_id, frame, refreshed)
                 return
             tool_id = str(uuid4())
-            self.log.start(tool_id, frame['task_id'], frame['role'])
+            self.log.start(tool_id, frame['task_id'], frame['role'], kind='tool')
             try:
                 value = self.gateway.execute(request_id, self.state['root_id'], frame['task_id'],
                                              frame['role'], payload, self.execution)
@@ -490,7 +491,7 @@ class GraphRuntimeMixin:
     def _web_result(self, frame, action):
         from .webtools import RetrievalError
         task_id = str(uuid4())
-        self.log.start(task_id, frame['task_id'], frame['role'])
+        self.log.start(task_id, frame['task_id'], frame['role'], kind='tool')
         try:
             output = canonical(self.web_tools.call(action['operation'], action['path']))
         except (RetrievalError, ValueError) as exc:

@@ -144,9 +144,9 @@ class ExecutionSession:
         """Dispatch a single-role workspace action and return its logged Turn."""
         if role not in self.roles:
             raise ValueError('Workspace tools require one known role')
-        return self.send(tool_source(operation, path, content), target=role)
+        return self.send(tool_source(operation, path, content), target=role, _task_kind='tool')
 
-    def send(self, text, target=None):
+    def send(self, text, target=None, _task_kind='role'):
         """Execute explicit Python source, not natural-language/model responses."""
         if not text.strip() or (target is not None and target not in self.roles):
             raise ValueError('Nonempty Python source and known role required')
@@ -160,7 +160,7 @@ class ExecutionSession:
         if self.run_log:
             self._last_root_task_id = root
             if owns_root:
-                self.run_log.start(root, None, 'orchestrator')
+                self.run_log.start(root, None, 'orchestrator', kind='root')
         try:
             for role in recipients:
                 task = str(uuid4())
@@ -176,7 +176,7 @@ class ExecutionSession:
                         '--env', 'PYTHONIOENCODING=utf-8',
                         self.image, 'python', '-B', '-']
                 if self.run_log:
-                    self.run_log.start(task, root, role)
+                    self.run_log.start(task, root, role, kind=_task_kind)
                 status = 'failed'
                 stdout = None
                 error = None
@@ -236,7 +236,7 @@ def main(argv=None):
     root = str(uuid4())
     try:
         run_log = SQLiteRunLog()
-        run_log.start(root, None, 'orchestrator')
+        run_log.start(root, None, 'orchestrator', kind='root')
     except (OSError, sqlite3.Error) as exc:
         print('任务存储初始化失败：%s。任务未启动。' % exc, file=sys.stderr)
         return 1

@@ -33,3 +33,5 @@ jobs:
         run: uv run --locked python -B -O -m unittest discover -s tests -p test_reaudit.py -v
       - name: Optimized LangGraph migration regression
         run: uv run --locked python -B -O -m unittest discover -s tests -p test_langgraph_runtime.py -v
+      - name: Optimized independent evaluation regression
+        run: uv run --locked python -B -O -m unittest discover -s tests -p test_evaluation.py -v

@@ -18,6 +18,7 @@ class RunRecord:
     ended_at: Optional[str]
     status: str
     error: Optional[str]
+    kind: str = 'task'
 
     @property
     def duration_seconds(self) -> Optional[float]:
@@ -58,6 +59,19 @@ class SQLiteRunLog:
                 'CREATE INDEX IF NOT EXISTS task_runs_parent_idx ON task_runs(parent_task_id)')
 
         self._upgrade_statuses()
+        self._upgrade_kinds()
+
+    def _upgrade_kinds(self):
+        connection = self._connect()
+        try:
+            connection.execute('BEGIN IMMEDIATE')
+            columns = {row['name'] for row in connection.execute('PRAGMA table_info(task_runs)')}
+            if 'kind' not in columns:
+                connection.execute("""ALTER TABLE task_runs ADD COLUMN kind TEXT NOT NULL
+                    DEFAULT 'task' CHECK(kind IN ('root', 'role', 'tool', 'task'))""")
+            connection.commit()
+        finally:
+            connection.close()
 
     def _upgrade_statuses(self):
         # Rebuild only the legacy CHECK constraint, preserving IDs and FK targets.
@@ -112,13 +126,16 @@ class SQLiteRunLog:
             raise ValueError('Run log clock must return a timezone-aware datetime')
         return value.astimezone(timezone.utc).isoformat()
 
-    def start(self, task_id: str, parent_task_id: Optional[str], owner: str) -> None:
+    def start(self, task_id: str, parent_task_id: Optional[str], owner: str,
+              kind: str = 'task') -> None:
+        if kind not in ('root', 'role', 'tool', 'task'):
+            raise ValueError('Invalid task kind')
         with self._transaction() as connection:
             connection.execute(
                 '''INSERT INTO task_runs
-                   (task_id, parent_task_id, owner, started_at, status)
-                   VALUES (?, ?, ?, ?, 'running')''',
-                (task_id, parent_task_id, owner, self._now()))
+                   (task_id, parent_task_id, owner, started_at, status, kind)
+                   VALUES (?, ?, ?, ?, 'running', ?)''',
+                (task_id, parent_task_id, owner, self._now(), kind))
 
     def finish(self, task_id: str, status: str, error: Optional[str] = None) -> None:
         if status not in ('succeeded', 'failed', 'rejected', 'timed_out'):
@@ -146,7 +163,7 @@ class SQLiteRunLog:
             return None
         return RunRecord(
             row['task_id'], row['parent_task_id'], row['owner'],
-            row['started_at'], row['ended_at'], row['status'], row['error'])
+            row['started_at'], row['ended_at'], row['status'], row['error'], row['kind'])
 
     def get(self, task_id: str) -> Optional[RunRecord]:
         with self._transaction() as connection:
@@ -166,6 +183,7 @@ def _display(record):
     duration = ('进行中' if record.duration_seconds is None else
                 '%.3f 秒' % record.duration_seconds)
     print('任务编号: %s' % record.task_id)
+    print('任务类型: %s' % record.kind)
     print('负责人: %s' % record.owner)
     print('父任务编号: %s' % (record.parent_task_id or '-'))
     print('开始时间: %s' % record.started_at)

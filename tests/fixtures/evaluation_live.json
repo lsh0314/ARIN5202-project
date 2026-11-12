@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "delegated_numeric",
+      "goal": "Calculate the total and average of 12, 18, 15. Delegate the calculation to the other role, providing these complete inputs. The calculation role must create calc.py, execute it using run and deliver actual JSON stdout containing numeric total and average. Independently review and finish with the exact explanation: total=45; average=15; the claim total=48 is wrong. Select the delegated run evidence in your final delivery. Do not request remote writes.",
+      "expected_answer_contains": [
+        "total=45; average=15; the claim total=48 is wrong"
+      ],
+      "verification_policy": {
+        "version": 1,
+        "scope": "root",
+        "rules": [
+          {"id": "total", "kind": "numeric_equals", "field": "total", "expected": 45, "owner": "delegated"},
+          {"id": "average", "kind": "numeric_equals", "field": "average", "expected": 15, "owner": "delegated"}
+        ]
+      },
+      "role_expectations": {
+        "analyst": {
+          "verification_policy": {
+            "rules": [
+              {"id": "total", "kind": "numeric_equals", "field": "total", "expected": 45},
+              {"id": "average", "kind": "numeric_equals", "field": "average", "expected": 15}
+            ]
+          }
+        },
+        "reviewer": {
+          "verification_policy": {
+            "rules": [
+              {"id": "total", "kind": "numeric_equals", "field": "total", "expected": 45},
+              {"id": "average", "kind": "numeric_equals", "field": "average", "expected": 15}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "text_evidence",
+      "goal": "Compare these complete statements: A says 'Use the library for reading.' B says 'Use the library for reading and meetings.' Ask the other role to independently review, providing both statements and these complete output requirements. State only what these statements support. Both mention reading; only B explicitly mentions meetings. A does not say meetings are prohibited. Both the delegated review and the final answer must include these exact sentences: Both mention reading. Only B explicitly mentions meetings. A does not prohibit meetings. Do not run tools unnecessarily or request remote writes.",
+      "expected_answer_contains": [
+        "Both mention reading.",
+        "Only B explicitly mentions meetings.",
+        "A does not prohibit meetings."
+      ],
+      "role_expectations": {
+        "analyst": {
+          "expected_answer_contains": [
+            "Both mention reading.",
+            "Only B explicitly mentions meetings.",
+            "A does not prohibit meetings."
+          ]
+        },
+        "reviewer": {
+          "expected_answer_contains": [
+            "Both mention reading.",
+            "Only B explicitly mentions meetings.",
+            "A does not prohibit meetings."
+          ]
+        }
+      }
+    }
+  ]
+}

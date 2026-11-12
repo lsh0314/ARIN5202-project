@@ -86,7 +86,7 @@ def run_group_script(session, message, script):
     task_id = str(uuid4())
     try:
         run_log = SQLiteRunLog()
-        run_log.start(task_id, None, 'orchestrator')
+        run_log.start(task_id, None, 'orchestrator', kind='root')
     except (OSError, sqlite3.Error) as exc:
         print('任务存储初始化失败：%s。任务未启动。' % exc, file=sys.stderr)
         return 1
@@ -122,6 +122,9 @@ def main(argv=None):
     parser.add_argument('--to', choices=[r.id for r in ROLES], help='指定私聊角色；省略则群聊')
     parser.add_argument('--script', type=Path, help='在群聊各角色的沙箱运行指定的本地 Python 脚本')
     parser.add_argument('--task', help='自主完成目标（使用 HKGAI 和 Docker）')
+    parser.add_argument('--evaluate', type=Path, help='按可信 JSON 样例文件批量运行并评估任务')
+    parser.add_argument('--rescore', type=Path, help='只读重评已有批次报告，不调用模型或执行工具')
+    parser.add_argument('--evaluation-report', type=Path, help='新建 JSON 逐题报告；省略时保存在数据库相邻 evaluations 目录')
     human_args = parser.add_mutually_exclusive_group()
     human_args.add_argument('--pending', action='store_true', help='列出待处理请求，并终止已过期任务')
     human_args.add_argument('--answer', metavar='REQUEST', help='回复澄清请求编号')
@@ -131,6 +134,17 @@ def main(argv=None):
     parser.add_argument('--human-timeout', type=int, default=300, help='人工答复期限秒数，默认300')
     parser.add_argument('--verification-policy', type=Path, help='可信本地JSON验收条件，仅用于新 --task；恢复沿用保存条件')
     args = parser.parse_args(argv)
+    if args.evaluate is not None and args.rescore is not None:
+        parser.error('--evaluate 与 --rescore 不能同用')
+    if args.evaluation_report is not None and args.evaluate is None and args.rescore is None:
+        parser.error('--evaluation-report 需要配合 --evaluate 或 --rescore')
+    if args.rescore is not None and args.evaluation_report is None:
+        parser.error('--rescore 需要新的 --evaluation-report 输出路径')
+    if (args.evaluate is not None or args.rescore is not None) and any((
+            args.task is not None, args.message is not None, args.to, args.script,
+            args.pending, args.answer, args.approve, args.reject,
+            args.response is not None, args.verification_policy is not None)):
+        parser.error('评估命令不能与聊天、任务或人工请求命令混用')
     if args.verification_policy is not None and args.task is None:
         parser.error('--verification-policy 需要新 --task；不能替换已暂停任务的验收条件')
     if not 1 <= args.human_timeout <= 86400:
@@ -152,11 +166,18 @@ def main(argv=None):
             from .orchestrator import _unique_json_object, _reject_json_constant
             verification_policy = normalize_policy(json.loads(args.verification_policy.read_text(encoding='utf-8'),
                 object_pairs_hook=_unique_json_object, parse_constant=_reject_json_constant))
+        if args.rescore is not None:
+            from .evaluation import rescore_file
+            return rescore_file(args.rescore, args.evaluation_report)
         load_env()
         if args.pending:
             return show_pending()
         if args.reject:
             return run_task(None, human=True, request_id=args.reject, decision='reject')
+        if args.evaluate is not None:
+            from .evaluation import evaluate_file
+            return evaluate_file(args.evaluate, args.evaluation_report, HKGAIClient(),
+                                 timeout=args.human_timeout)
         session = ChatSession(HKGAIClient())
         if args.answer or args.approve:
             return run_task(session.client, human=True, request_id=args.answer or args.approve,
@@ -212,7 +233,7 @@ def main(argv=None):
             except ValueError as exc:
                 print(str(exc), file=sys.stderr)
         return 0
-    except (ModelError, ValueError, OSError) as exc:
+    except (ModelError, ValueError, OSError, sqlite3.Error) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     except KeyboardInterrupt:
