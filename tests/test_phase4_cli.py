@@ -2,12 +2,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.verify_phase4_a import run_suite
+from scripts.verify_phase4_a import run_suite, retained_evidence
 
 
 class Phase4CLIRegression(unittest.TestCase):
     def test_real_cli_processes_route_delegate_pause_and_enforce_decisions(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with retained_evidence() as directory:
             output = Path(directory) / 'acceptance'
             report = run_suite(output)
             self.assertEqual(report['status'], 'passed')

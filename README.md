@@ -52,6 +52,9 @@ uv run --locked python scripts/verify_evaluation.py --output evidence/phase3_c_n
 运行 `uv run --locked python scripts/verify_phase4_a.py --output evidence/phase4_a_fresh`；
 加 `--docker` 使用真实 Docker 并复跑已有恢复专项。输出目录必须是新的。
 回归使用受控模型和测试文件适配器，不调用 HKGAI，不推送 GitHub；真实在线复演单独列出。
+独立审计及复审发现的接单/交付、聊天路由、终态轨迹、澄清内容和失败留证漏检已在本地补强；新增负向回归，
+修复后323项全量测试及普通/优化专项各16项通过，真实Docker已重新复验。
+仅macOS实测，尚未推送，本轮Windows/Linux实机及远端CI未核验。
 路由/编排说明、第13周展示步骤、需求对应和测试结果统一见
 [第四轮 A 验收及交接](docs/PHASE4_A_ACCEPTANCE.md)。生产运行代码和依赖保持原验收基线。
 
