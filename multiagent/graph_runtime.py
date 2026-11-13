@@ -180,6 +180,11 @@ class GraphRuntimeMixin:
         return {'task_id': task_id, 'parent_id': parent, 'role': role, 'goal': goal,
                 'recipient': recipient, 'ancestors': ancestors,
                 'context': {'goal': goal, 'task_id': task_id, 'deliver_to': recipient,
+                    # Both roles already receive this exact user input during
+                    # negotiation. Preserve it independently of model-authored
+                    # subgoals; never copy parent history, memories or answers.
+                    'shared_task_input': {'source': 'user_task',
+                        'root_task_id': self.state['root_id'], 'text': self.state['goal']},
                     'proposals': proposals or {}, 'history': [], 'human_answers': [],
                     'private_experiences': memories,
                     'delegation_targets': [r for r in self.roles if r != role and r not in ancestors]},
@@ -246,7 +251,7 @@ class GraphRuntimeMixin:
             if contract is not None and 'report' not in value:
                 raise ProtocolError('result_contract requires finish.report instead of free-form text; use report_schema in context')
             if 'report' in value:
-                validate_report(value['report'], frame['evidence'], value['evidence_ids'], frame['goal'], contract, frame['role'])
+                validate_report(value['report'], frame['evidence'], value['evidence_ids'], self._report_input(frame), contract, frame['role'])
         if kind == 'finish' and frame['unresolved_rejections']:
             raise ProtocolError('仍有未恢复的拒单。修订后重新委派取得成功交付，或用 fail 结束。')
         if kind == 'finish' and frame['recipient'] == 'human':
@@ -266,7 +271,8 @@ class GraphRuntimeMixin:
         child = self._frame(action['to'], action['goal'], frame['task_id'], frame['role'],
                             frame['ancestors'] + [frame['role']])
         self.event('delegated', frame['task_id'], frame['role'], child_task_id=child['task_id'],
-                   recipient=child['role'], goal=child['goal'])
+                   recipient=child['role'], goal=child['goal'],
+                   shared_input_digest=digest(child['context']['shared_task_input']))
         self.state['frames'].append(child)
 
     def _graph_reject(self):
@@ -297,10 +303,16 @@ class GraphRuntimeMixin:
         policy = self.state.get('verification_policy')
         return policy if policy is not None and (policy['scope'] == 'all' or frame['recipient'] == 'human') else None
 
+    @staticmethod
+    def _report_input(frame):
+        # Legacy checkpoints without shared inputs retain their original scope.
+        shared = frame['context'].get('shared_task_input', {}).get('text', '')
+        return frame['goal'] if shared == frame['goal'] or not shared else frame['goal'] + '\n' + shared
+
     def _proposal(self, frame, action):
         selected = {key: frame['evidence'][key] for key in action['evidence_ids']}
         answer = (render_report(validate_report(action['report'], frame['evidence'], action['evidence_ids'],
-                  frame['goal'], self.state.get('result_contract') if frame['recipient'] == 'human' else None, frame['role']))
+                  self._report_input(frame), self.state.get('result_contract') if frame['recipient'] == 'human' else None, frame['role']))
                   if 'report' in action else action['text'])
         return {'role': frame['role'], 'text': answer, 'evidence': selected,
                 'source_tasks': {key: self.log.get(key).parent_task_id for key in selected}}

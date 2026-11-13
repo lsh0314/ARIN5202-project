@@ -32,10 +32,18 @@ class Comparison(StrictModel):
     source_quote: str = Field(min_length=1, max_length=2000)
 
 
+class Presentation(StrictModel):
+    """Display choices only: no model-authored values, verdicts or prose."""
+    language: Literal['zh', 'en'] = 'zh'
+    layout: Literal['lines', 'compact'] = 'lines'
+    show_units: bool = True
+
+
 class NumericReport(StrictModel):
     version: Literal['numeric-v1']
     metrics: list[Metric] = Field(min_length=1, max_length=50)
     comparisons: list[Comparison] = Field(max_length=50)
+    presentation: Presentation = Field(default_factory=Presentation)
 
 
 class NumericContract(StrictModel):
@@ -127,16 +135,31 @@ def validate_report(raw, evidence, selected, goal, contract=None, owner=None):
 def render_report(validated):
     # There is no second, model-authored verdict that can disagree with the data.
     units = {m['name']:m['unit'] for m in validated['report']['metrics']}
+    presentation = Presentation.model_validate(validated['report'].get('presentation', {}))
+    compact = presentation.layout == 'compact'
+    def unit(name):
+        return (' ' + units[name]) if presentation.show_units and units[name] else ''
     def number(value):
         text = format(Decimal(str(value)), 'f')
         return text.rstrip('0').rstrip('.') if '.' in text else text
-    lines = [f"{name} = {number(value)} {units[name]}".rstrip()
+    equals = '=' if compact else ' = '
+    lines = [f"{name}{equals}{number(value)}{unit(name)}"
              for name, value in validated['values'].items()]
     for check in validated['comparisons']:
         name, delta = check['metric'], check['difference']
+        if presentation.language == 'en':
+            line = 'the claim %s=%s%s is %s' % (
+                name, number(check['claimed']), unit(name),
+                'correct' if check['matches'] else 'wrong')
+            if not compact and not check['matches']:
+                line += '; actual=%s%s; claim is %s than actual by %s%s' % (
+                    number(check['actual']), unit(name), 'higher' if delta > 0 else 'lower',
+                    number(abs(delta)), unit(name))
+            lines.append(line)
+            continue
         verdict = '一致' if check['matches'] else '不一致'
-        detail = '' if check['matches'] else '；声称%s实际 %s %s' % (
-            '高于' if delta > 0 else '低于', number(abs(delta)), units[name])
-        lines.append('核对 %s：声称 %s %s，实际 %s %s，结论%s%s。' % (
-            name, number(check['claimed']), units[name], number(check['actual']), units[name], verdict, detail))
-    return '\n'.join(lines)
+        detail = '' if check['matches'] else '；声称%s实际 %s%s' % (
+            '高于' if delta > 0 else '低于', number(abs(delta)), unit(name))
+        lines.append('核对 %s：声称 %s%s，实际 %s%s，结论%s%s。' % (
+            name, number(check['claimed']), unit(name), number(check['actual']), unit(name), verdict, detail))
+    return ('; ' if compact else '\n').join(lines)

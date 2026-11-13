@@ -4,6 +4,79 @@ import unittest
 
 
 class NumericContractTests(unittest.TestCase):
+    def test_requested_english_compact_delivery_uses_arbitrary_metrics(self):
+        from multiagent.results import validate_report, render_report
+        report = {'version': 'numeric-v1', 'metrics': [
+            dict(name='cost', field='amount', evidence_id='run', unit='USD'),
+            dict(name='discount', field='rebate', evidence_id='run', unit='USD')],
+            'comparisons': [dict(metric='cost', claimed=20, source_quote='budget 20')],
+            'presentation': {'language': 'en', 'layout': 'compact', 'show_units': False}}
+        evidence = {'run': dict(owner='reviewer', operation='run',
+                               stdout='{"amount":17.5,"rebate":-2}')}
+        goal = 'Check budget 20. Deliver cost=17.5; discount=-2; the claim cost=20 is wrong'
+        result = validate_report(report, evidence, ['run'], goal)
+        self.assertEqual(render_report(result),
+                         'cost=17.5; discount=-2; the claim cost=20 is wrong')
+        # Changing only real evidence must change both the value and the verdict.
+        evidence['run']['stdout'] = '{"amount":20,"rebate":0}'
+        self.assertEqual(render_report(validate_report(report, evidence, ['run'], goal)),
+                         'cost=20; discount=0; the claim cost=20 is correct')
+
+    def test_presentation_does_not_supply_values_or_verdicts(self):
+        data, evidence, goal, validate, render = self.report()
+        data['presentation'] = {'language': 'en', 'layout': 'lines', 'show_units': True}
+        text = render(validate(data, evidence, ['run-1'], goal))
+        self.assertIn('total = 78 人', text)
+        self.assertIn('higher than actual by 2 人', text)
+        for field, value in [('text', 'total=999'), ('verdict', 'correct'),
+                             ('language', 'invented'), ('show_units', 'false')]:
+            bad = copy.deepcopy(data)
+            bad['presentation'][field] = value
+            with self.assertRaises(ValueError):
+                validate(bad, evidence, ['run-1'], goal)
+        with self.assertRaises(ValueError):
+            validate(data, evidence, [], goal)
+
+    def test_graph_preserves_requested_format_and_independent_text_check(self):
+        import tempfile
+        from pathlib import Path
+        from dataclasses import replace
+        from multiagent.human_orchestrator import HumanOrchestrator
+        from multiagent.runlog import SQLiteRunLog
+        from test_human import DurableExecution
+        from test_orchestrator import ScriptedClient, negotiation, ACCEPT
+
+        class CostExecution(DurableExecution):
+            def call_tool(self, *args):
+                turn = super().call_tool(*args)
+                result = replace(turn.results[0], stdout='{"amount":17.5}', content='{"amount":17.5}')
+                return replace(turn, results=(result,))
+
+        expected = 'cost=17.5; the claim cost=20 is wrong'
+        def proposal(context, formatted):
+            source = context['available_evidence_ids'][0]
+            report = {'version': 'numeric-v1', 'metrics': [
+                dict(name='cost', field='amount', evidence_id=source, unit='USD')],
+                'comparisons': [dict(metric='cost', claimed=20, source_quote='budget 20')]}
+            if formatted:
+                report['presentation'] = dict(language='en', layout='compact', show_units=False)
+            return dict(action='finish', report=report, evidence_ids=[source])
+
+        with tempfile.TemporaryDirectory() as d:
+            runner = HumanOrchestrator(ScriptedClient(negotiation() + [ACCEPT,
+                dict(action='tool', operation='run', path='cost.py', content=None),
+                lambda ctx: proposal(ctx, False), lambda ctx: proposal(ctx, True)]),
+                SQLiteRunLog(Path(d)/'runs.sqlite3'), CostExecution,
+                result_contract={'metrics': {'cost': 'USD'}, 'comparisons': ['cost']},
+                verification_policy={'rules': [dict(id='format', kind='text_contains', value=expected)]})
+            turn = runner.run('Check budget 20. Finish with the exact explanation: ' + expected)
+            self.assertEqual(turn.status, 'succeeded', turn.results)
+            checks = [e['status'] for e in runner.events if e['kind'] == 'verification']
+            self.assertEqual(checks, ['rejected', 'passed'])
+            final = next(e for e in runner.events if e['kind'] == 'finished')
+            self.assertEqual(final['text'], expected)
+            self.assertEqual(sum(e['kind'] == 'tool' for e in runner.events), 1)
+
     def test_arbitrary_metric_names_units_and_fractional_values(self):
         from multiagent.results import validate_report, render_report
         report={'version':'numeric-v1',
