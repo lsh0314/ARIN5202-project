@@ -17,6 +17,19 @@ from scripts import verify_phase4_a as h
 
 
 class Phase4AuditRegression(unittest.TestCase):
+    def setUp(self):
+        # Exercise the legacy Windows text default on every platform. Explicit
+        # UTF-8 remains untouched; an omitted encoding must not silently pass
+        # merely because the developer's machine defaults to UTF-8.
+        original_open = Path.open
+        def legacy_open(path, mode='r', buffering=-1, encoding=None, errors=None, newline=None):
+            if 'b' not in mode and encoding in (None, 'locale'):
+                encoding = 'cp1252'
+            return original_open(path, mode, buffering, encoding, errors, newline)
+        patcher = patch.object(Path, 'open', legacy_open)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     @classmethod
     def setUpClass(cls):
         cls.unexpected_failure = False
@@ -180,10 +193,10 @@ SQLiteRunLog.finish=wrong
                           'start: expected exit 2, got 1')
                 with patch.object(h, 'DRIVER', driver), self.assertRaisesRegex(RuntimeError, reason):
                     h.run_suite(d / 'suite')
-                self.assertEqual(json.loads((d/'suite/report.json').read_text())['status'], 'failed')
+                self.assertEqual(json.loads((d/'suite/report.json').read_text(encoding='utf-8'))['status'], 'failed')
                 if name == 'lost_delivery':
                     self.assertIn('Expected actual child delivery before proceeding',
-                                  (d/'suite/approve/start.log').read_text())
+                                  (d/'suite/approve/start.log').read_text(encoding='utf-8'))
 
     def test_replay_corruption_is_checked_for_both_decisions(self):
         original = h.invoke
@@ -204,10 +217,10 @@ SQLiteRunLog.finish=wrong
                                     c.commit()
                             elif obj == 'events':
                                 path = next((directory/'traces').glob('*.md'))
-                                with path.open('a') as out:
+                                with path.open('a', encoding='utf-8') as out:
                                     out.write('\n```json\n'+json.dumps(dict(kind='injected', role='orchestrator',task_id='wrong'))+'\n```\n')
-                            elif obj == 'artifact': (directory/'protected.txt').write_text('corrupted')
-                            else: (directory/'protected.writes').write_text('executed\nexecuted\n')
+                            elif obj == 'artifact': (directory/'protected.txt').write_text('corrupted', encoding='utf-8')
+                            else: (directory/'protected.writes').write_text('executed\nexecuted\n', encoding='utf-8')
                             applied.append(obj)
                         return result
                     with patch.object(h, 'invoke', corrupt), self.assertRaisesRegex(RuntimeError, reason):
@@ -220,18 +233,18 @@ SQLiteRunLog.finish=wrong
                        'import time,sys;print("BEFORE_TIMEOUT",flush=True);print("ERR_TIMEOUT",file=sys.stderr,flush=True);time.sleep(5)']
             with self.assertRaises(subprocess.TimeoutExpired):
                 h.run_command(d, 'timeout', command, timeout=0.5)
-            self.assertIn('BEFORE_TIMEOUT', (d/'timeout.log').read_text().splitlines())
-            self.assertIn('ERR_TIMEOUT', (d/'timeout.log').read_text().splitlines())
-            self.assertEqual((d/'timeout.exit').read_text(), 'TIMEOUT')
-            self.assertEqual(json.loads((d/'timeout.result.json').read_text()), {'status':'timeout','returncode':None})
-            self.assertEqual(json.loads((d/'timeout.command.json').read_text())['argv'], command)
+            self.assertIn('BEFORE_TIMEOUT', (d/'timeout.log').read_text(encoding='utf-8').splitlines())
+            self.assertIn('ERR_TIMEOUT', (d/'timeout.log').read_text(encoding='utf-8').splitlines())
+            self.assertEqual((d/'timeout.exit').read_text(encoding='utf-8'), 'TIMEOUT')
+            self.assertEqual(json.loads((d/'timeout.result.json').read_text(encoding='utf-8')), {'status':'timeout','returncode':None})
+            self.assertEqual(json.loads((d/'timeout.command.json').read_text(encoding='utf-8'))['argv'], command)
 
     def test_unittest_failure_keeps_report_and_original_exception(self):
         import test_phase4_cli as test_module
         saved = []
         def broken(output):
             output.mkdir(); saved.append(output)
-            (output/'report.json').write_text('{"status":"failed"}')
+            (output/'report.json').write_text('{"status":"failed"}', encoding='utf-8')
             (output/'runs.sqlite3').write_bytes(b'preserved evidence')
             raise RuntimeError('original injected exception')
         stderr = io.StringIO()
@@ -242,7 +255,7 @@ SQLiteRunLog.finish=wrong
             self.assertEqual(len(result.errors), 1)
             self.assertIn('original injected exception', result.errors[0][1])
             self.assertIn(str(saved[0].parent), stderr.getvalue())
-            self.assertEqual(json.loads((saved[0]/'report.json').read_text())['status'], 'failed')
+            self.assertEqual(json.loads((saved[0]/'report.json').read_text(encoding='utf-8'))['status'], 'failed')
             self.assertEqual((saved[0]/'runs.sqlite3').read_bytes(), b'preserved evidence')
         except BaseException:
             if saved: print('Injected failure evidence retained: ' + str(saved[0].parent), file=sys.stderr)
@@ -319,7 +332,7 @@ SQLiteRunLog.finish=wrong
                 ' action=json.loads(raw)\n'
                 ' if action.get("action")=="clarify":\n'
                 '  action["question"]="Unrelated question: choose a pizza topping."\n'
-                '  (self.directory/"question-injected.json").write_text(json.dumps(action))\n'
+                '  (self.directory/"question-injected.json").write_text(json.dumps(action),encoding="utf-8")\n'
                 ' return json.dumps(action)\n'
                 'Client.complete=wrong\nraise SystemExit(ns["main"]())\n', encoding='utf-8')
             with patch.object(h, 'DRIVER', driver), self.assertRaisesRegex(RuntimeError, 'Clarification question'):
@@ -328,8 +341,8 @@ SQLiteRunLog.finish=wrong
             row = h.waiting(directory, 'clarify')
             self.assertEqual(json.loads(row['payload'])['question'], 'Unrelated question: choose a pizza topping.')
             self.assertTrue((directory / 'question-injected.json').exists())
-            self.assertEqual(json.loads((d / 'suite/report.json').read_text())['status'], 'failed')
-            self.assertEqual((directory / 'protected.txt').read_text(), 'original')
+            self.assertEqual(json.loads((d / 'suite/report.json').read_text(encoding='utf-8'))['status'], 'failed')
+            self.assertEqual((directory / 'protected.txt').read_text(encoding='utf-8'), 'original')
             self.assertFalse((directory / 'protected.writes').exists())
 
     def test_shared_seed_lifecycle_retains_unexpected_failures(self):
@@ -360,7 +373,7 @@ SQLiteRunLog.finish=wrong
                         self.assertIn('unexpected ' + ('snapshot' if mode == 'error' else 'assertion') + ' failure', failures[0][1])
                         self.assertEqual(len(result.errors) + len(result.failures), 1)
                         self.assertIn(str(Probe.seed), stderr.getvalue())
-                        self.assertEqual(json.loads((Probe.seed/'suite/report.json').read_text())['status'], 'passed')
+                        self.assertEqual(json.loads((Probe.seed/'suite/report.json').read_text(encoding='utf-8'))['status'], 'passed')
                         state = h.snapshot(Probe.seed/'suite/approve', Probe.report['cases']['approve']['root'])
                         self.assertTrue(state['tasks'] and state['events'] and state['requests'])
                 except BaseException:
@@ -387,6 +400,6 @@ SQLiteRunLog.finish=wrong
                         next(x for x in context['history'] if 'human_clarification' in x)['request_id'] = 'wrong'
                     else: context['human_answers'][0][fault] = 'wrong'
                     rows[0][1]['content'] = json.dumps(context)
-                    path.write_text('\n'.join(json.dumps(x) for x in rows))
+                    path.write_text('\n'.join(json.dumps(x) for x in rows), encoding='utf-8')
                 with self.assertRaisesRegex(RuntimeError, 'Clarification question'):
                     h.validate_task(directory, root, 'approve')

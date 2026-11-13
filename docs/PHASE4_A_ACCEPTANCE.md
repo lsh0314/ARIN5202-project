@@ -435,3 +435,22 @@ UV_CACHE_DIR=/tmp/arin-phase4-fix-uv-cache /Users/franklin/.local/bin/uv run --l
 它不是通用语义判定器，也不保证存储介质损坏时还能落盘证据。
 新证据目录被Git忽略，交接时需单独共享或按上述命令重新生成；永久回归不依赖审计临时目录。
 最终仍在lin，HEAD未变，全部修改未提交、未合并、未推送。
+
+## Windows CI 编码回归修复
+
+合并提交 `2d501a6` 的 Windows CI 在323项全量测试中出现1个 error：
+新增审计测试用默认 `cp1252` 读取 UTF-8 的 `start.log`，触发 UnicodeDecodeError。
+macOS与Ubuntu该次CI通过；Windows的后续优化步骤未执行，不能视为通过。
+故障发生在负向测试读取诊断日志时，不是生产任务运行失败。
+
+本次仅修复 `tests/test_phase4_audit.py` 的文本读写：日志、JSON报告、篡改产物及生成的
+注入脚本全部显式使用 UTF-8。检查了第四轮测试、CLI驱动及两份验收脚本，没有其他
+遗漏编码的 Path.read_text/write_text 调用；生产功能、验收断言和依赖不变。
+测试 setUp 在所有平台模拟未指定编码时的 cp1252 默认行为，显式 UTF-8 不受影响，
+无需增加第二套 Python 环境，也不依靠设置全局 UTF-8 模式隐藏遗漏。
+
+本地证据：`evidence/phase4_windows_encoding_2026-11-13/`。
+`before.log` 用模拟环境在macOS复现了同一处 UnicodeDecodeError（1项测试，退出1）；
+修复后全量323项及优化模式第四轮16项通过，命令、日志及退出码分别保存在 full/optimized
+同名前缀文件中。原故障仍由既有负向用例检验，没有删除或放宽断言。
+推送后的三平台真实CI以本修复提交对应的 GitHub Actions 结果为准，不将本机模拟冒充Windows实测。
