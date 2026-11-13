@@ -46,6 +46,19 @@ uv run --locked python scripts/verify_evaluation.py --output evidence/phase3_c_n
 第三轮 B 的新发布验收还要求独立人工填写来源复核记录；`audit` 可只读核对批准、回执及真实远端文件。
 步骤及语义核验边界见[来源复核与只读发布核验](docs/PHASE3_C_ACCEPTANCE.md#来源复核与只读发布核验的新流程)。
 
+## 第四轮 A 团队交接（复审通过）
+
+⑩新增真实 CLI 进程回归：私聊/群聊隔离、委派、澄清、退出恢复、批准/拒绝和防重复执行。
+运行 `uv run --locked python scripts/verify_phase4_a.py --output evidence/phase4_a_fresh`；
+加 `--docker` 使用真实 Docker 并复跑已有恢复专项。输出目录必须是新的。
+回归使用受控模型和测试文件适配器，不调用 HKGAI，不推送 GitHub；真实在线复演单独列出。
+独立审计及复审发现的接单/交付、聊天路由、终态轨迹、澄清内容和失败留证漏检已在本地补强；新增负向回归，
+修复后323项全量测试及普通/优化专项各16项通过，真实Docker已重新复验。
+修复提交 `4d13273` 已通过独立复审，随本版本合入 main；组员拉取最新 main 后按下述命令复跑。
+本轮仅macOS实测；Windows/Linux实机及远端CI结果需另行核验。
+路由/编排说明、第13周展示步骤、需求对应和测试结果统一见
+[第四轮 A 验收及交接](docs/PHASE4_A_ACCEPTANCE.md)。生产运行代码和依赖保持原验收基线。
+
 ## 组员首次配置（macOS / Windows / Linux）
 
 先安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)；本次验证的 uv 版本为0.13.7。

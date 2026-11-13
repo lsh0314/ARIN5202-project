@@ -3,6 +3,7 @@ import argparse
 from filelock import FileLock
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -111,6 +112,9 @@ def main():
     parser.add_argument('--phase', choices=['start', 'resume', 'approve-start', 'approve', 'reject', 'repeat', 'missing-reject', 'missing-timeout', 'missing-approve'])
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    with (args.output / 'processes.jsonl').open('a', encoding='utf-8') as profile:
+        profile.write(json.dumps({'pid': os.getpid(), 'phase': args.phase,
+                                  'optimization': sys.flags.optimize, 'argv': sys.argv}) + '\n')
     if args.race_only:
         for replace in (False, True):
             verify_restore_race(args.output / ('replaced' if replace else 'deleted'), replace)
@@ -172,7 +176,7 @@ def main():
     else:
         require(not (args.output / 'runs.sqlite3').exists(), 'Use a new output directory')
         for phase in ('start', 'resume'):
-            result = subprocess.run([sys.executable, '-B', __file__, '--output', str(args.output), '--phase', phase],
+            result = subprocess.run([sys.executable, *(['-O'] if sys.flags.optimize else []), '-B', __file__, '--output', str(args.output), '--phase', phase],
                                     text=True, capture_output=True, encoding='utf-8')
             (args.output / (phase + '.log')).write_text(result.stdout + result.stderr, encoding='utf-8')
             require(result.returncode == 0, result.stdout + result.stderr)
@@ -182,7 +186,7 @@ def main():
             artifact = directory / 'protected.txt'
             artifact.write_text('original', encoding='utf-8')
             for phase in ('approve-start', decision) + (('repeat',) if decision == 'approve' else ()):
-                result = subprocess.run([sys.executable, '-B', __file__, '--output', str(directory), '--phase', phase],
+                result = subprocess.run([sys.executable, *(['-O'] if sys.flags.optimize else []), '-B', __file__, '--output', str(directory), '--phase', phase],
                                         text=True, capture_output=True, encoding='utf-8')
                 (directory / (phase + '.log')).write_text(result.stdout + result.stderr, encoding='utf-8')
                 require(result.returncode == 0, result.stdout + result.stderr)
@@ -193,7 +197,7 @@ def main():
             directory.mkdir()
             (directory / 'protected.txt').write_text('original', encoding='utf-8')
             for phase in ('approve-start', 'missing-' + decision):
-                result = subprocess.run([sys.executable, '-B', __file__, '--output', str(directory), '--phase', phase],
+                result = subprocess.run([sys.executable, *(['-O'] if sys.flags.optimize else []), '-B', __file__, '--output', str(directory), '--phase', phase],
                                         text=True, capture_output=True, encoding='utf-8')
                 (directory / (phase + '.log')).write_text(result.stdout + result.stderr, encoding='utf-8')
                 require(result.returncode == 0, result.stdout + result.stderr)
