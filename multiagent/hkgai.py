@@ -63,6 +63,14 @@ class HKGAIClient:
             raise ModelError('缺少 HKGAI_API_KEY，请配置环境变量或本机 .env。')
         self.opener = build_opener(NoRedirect())
 
+    def extract_task_requirements(self, goal):
+        from .task_requirements import PROMPT, TaskRequirements, parse_response
+        raw = self.complete_structured([
+            {'role': 'system', 'content': PROMPT},
+            {'role': 'user', 'content': goal},
+        ], schema=TaskRequirements.model_json_schema())
+        return parse_response(raw, goal)
+
     def complete(self, messages):
         return self._complete(messages)
 
