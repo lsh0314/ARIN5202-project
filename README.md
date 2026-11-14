@@ -671,3 +671,20 @@ uv run --locked python scripts/verify_phase3.py repeat --output evidence/my_phas
 各自 evidence 目录，供本地核查，已由 Git 忽略。摘要质量和来源支持程度仍需人工复核。
 
 本轮实现、真实提交、失败记录及给 C 的接口说明见 [第三轮 B 验收及交接](docs/PHASE3_B_ACCEPTANCE.md)。
+
+## 第四轮 B：隔离与超时专项
+
+实现范围、用户复验结果、未解决的在线问题及接手步骤见
+[第四轮 B 验收及交接](docs/PHASE4_B_ACCEPTANCE.md)。
+
+隔离实现、文件工具与容器边界、宿主工具权限及限制见
+[隔离机制与工具权限](docs/SANDBOX_AND_TOOL_PERMISSIONS.md)。
+真实 Docker 专项不调用模型、不执行 GitHub 写入；请使用新输出目录：
+
+```sh
+uv run --locked python scripts/verify_phase4_b.py --output evidence/phase4_b_local_01
+uv run --locked python -m unittest discover -s tests -p test_phase4_b.py -v
+```
+
+预期 `report.json` 为 passed，覆盖上级目录拒绝、文件/目录符号链接拒绝、角色/宿主边界、
+超时后另一角色继续执行、原角色恢复、任务记录及资源清理。具体失败记录保留，不覆盖重跑。
