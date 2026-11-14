@@ -121,6 +121,17 @@ class GraphRuntimeMixin:
         self.log.start(root, None, 'orchestrator', kind='root')
         self.event('started', root, 'orchestrator', goal=goal)
         try:
+            extractor = getattr(self.client, 'extract_task_requirements', None)
+            self.state['task_requirements'] = None
+            if callable(extractor):
+                from .task_requirements import normalize
+                from .orchestrator import ProtocolError
+                if self.steps >= self.max_steps:
+                    raise ProtocolError('No budget for task requirement extraction')
+                self.steps += 1
+                self.state['steps'] = self.steps
+                self.state['task_requirements'] = normalize(extractor(goal), goal)
+                self.event('task_requirements', root, 'orchestrator', requirements=self.state['task_requirements'])
             with self._graph() as graph:
                 return self._invoke(graph, {'snapshot': self.state}, self._config(root))
         except BaseException as exc:
@@ -215,6 +226,8 @@ class GraphRuntimeMixin:
             if frame['recipient'] == 'human':
                 frame['context']['result_contract'] = contract
                 frame['context']['report_schema'] = NumericReport.model_json_schema()
+        if frame['recipient'] == 'human':
+            frame['context']['user_task_requirements'] = self.state.get('task_requirements')
         policy = self._verification_policy(frame)
         if policy is not None:
             frame['context']['completion_checks'] = public_requirements(policy)
@@ -311,6 +324,12 @@ class GraphRuntimeMixin:
 
     def _proposal(self, frame, action):
         selected = {key: frame['evidence'][key] for key in action['evidence_ids']}
+        # Presentation is bound to the original request; never insert computed answers.
+        requirements = self.state.get('task_requirements') if frame['recipient'] == 'human' else None
+        if 'report' in action and requirements and requirements['numeric_presentation']:
+            action = copy.deepcopy(action)
+            display = requirements['numeric_presentation']
+            action['report']['presentation'] = dict(language=display['language'], layout=display['layout'], show_units=action['report'].get('presentation', {}).get('show_units', True))
         answer = (render_report(validate_report(action['report'], frame['evidence'], action['evidence_ids'],
                   self._report_input(frame), self.state.get('result_contract') if frame['recipient'] == 'human' else None, frame['role']))
                   if 'report' in action else action['text'])
@@ -322,6 +341,12 @@ class GraphRuntimeMixin:
         proposal = self._proposal(frame, action)
         policy = self._verification_policy(frame)
         outcome = check_delivery(policy, proposal)
+        if frame['recipient'] == 'human':
+            from .task_requirements import checks
+            extra = checks(self.state.get('task_requirements'), proposal, frame, self.log, self.events)
+            outcome['checks'].extend(extra)
+            if extra:
+                outcome['status'] = 'passed' if all(c['passed'] for c in outcome['checks']) else 'rejected'
         self.event('verification', frame['task_id'], frame['role'], **outcome,
                    proposal_digest=digest(proposal), policy_digest=digest(policy))
         if outcome['status'] == 'rejected':
@@ -332,7 +357,8 @@ class GraphRuntimeMixin:
             self.state['verification_route'] = 'choose'
         else:
             self.state['verified_proposal'] = {'digest': digest(proposal), 'policy_digest': digest(policy),
-                                               'status': outcome['status']}
+                                               'status': outcome['status'],
+                                               'requirements_digest': digest(self.state.get('task_requirements'))}
             self.state['verification_route'] = 'finish'
 
     def _graph_finish(self):
@@ -341,10 +367,14 @@ class GraphRuntimeMixin:
         proposal = self._proposal(frame, action)
         verified = self.state.pop('verified_proposal')
         if (verified['digest'] != digest(proposal) or
-                verified['policy_digest'] != digest(self._verification_policy(frame))):
+                verified['policy_digest'] != digest(self._verification_policy(frame)) or
+                verified.get('requirements_digest', digest(None)) != digest(self.state.get('task_requirements'))):
             raise ProtocolError('Completion proposal or trusted policy changed after verification')
         selected, answer = proposal['evidence'], proposal['text']
         metadata = {'report': action['report']} if 'report' in action else {}
+        requirements = self.state.get('task_requirements') if frame['recipient'] == 'human' else None
+        if 'report' in action and requirements and requirements['numeric_presentation']:
+            metadata['effective_presentation'] = requirements['numeric_presentation']
         self.log.finish(frame['task_id'], 'succeeded')
         self.event('finished', frame['task_id'], frame['role'], recipient=frame['recipient'],
                    text=answer, evidence=selected, verification_status=verified['status'], **metadata)
