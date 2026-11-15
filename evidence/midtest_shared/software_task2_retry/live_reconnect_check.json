@@ -1,0 +1,22 @@
+{
+  "failed_request": "90ba99c1-b5b6-42cd-ad04-38a6e2d9a363",
+  "successful_retry": "11f5d7eb-6962-49ad-bb6e-bffc63240ad2",
+  "messages_identical": true,
+  "options_identical": true,
+  "failure": "HKGAI 网络连接失败、超时或响应传输中断。",
+  "retry_response_action": "tool",
+  "model_requests_in_events": 61,
+  "raw_request_files": 61,
+  "steps": 61,
+  "retry_events": 1,
+  "delay_seconds": 1,
+  "sequence": [
+    "model_request",
+    "model_connection_error",
+    "model_retry",
+    "model_request",
+    "model",
+    "tool"
+  ],
+  "tool_replayed": false
+}

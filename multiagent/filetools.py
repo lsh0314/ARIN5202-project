@@ -2,11 +2,15 @@
 from pathlib import PurePosixPath
 
 
+TEXT_SUFFIXES = ('.py', '.md', '.txt', '.html', '.css', '.js', '.json', '.csv')
+
 def tool_source(operation, path, content=None):
     if operation not in ('create', 'read', 'update', 'delete', 'test', 'run'):
         raise ValueError('Unknown workspace tool')
     if not isinstance(path, str) or not path or '\x00' in path:
         raise ValueError('Expected a relative file path')
+    if PurePosixPath(path).suffix not in TEXT_SUFFIXES or '\\' in path:
+        raise ValueError('Unsupported text path')
     parts = path.split('/')
     if any(part in ('', '.', '..') for part in parts):
         raise ValueError('Expected a relative path inside the workspace')

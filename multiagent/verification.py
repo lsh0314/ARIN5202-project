@@ -24,7 +24,7 @@ class NumericEquals(StrictModel):
 class ToolEvidence(StrictModel):
     id: Name
     kind: Literal['tool_evidence']
-    operation: Literal['read', 'create', 'update', 'delete', 'test', 'run']
+    operation: Literal['read', 'create', 'update', 'delete', 'test', 'run', 'publish', 'import_artifact', 'search', 'fetch']
     same_task_as: Literal['run', 'test'] | None = None
     path: str | None = Field(default=None, min_length=1, max_length=200)
     owner: Literal['any', 'self', 'delegated'] = 'any'

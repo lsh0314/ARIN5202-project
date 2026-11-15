@@ -11,5 +11,18 @@ __pycache__/
 .venv/
 
 # Local run traces and generated acceptance output
-evidence/
+evidence/*
+# Reviewed teammate-facing logs only; raw requests, private workspaces and DBs stay local.
+!evidence/midtest_shared/
+evidence/midtest_shared/**/*.sqlite3
+evidence/midtest_shared/**/*.sqlite3-*
+evidence/midtest_shared/**/*.db
+evidence/midtest_shared/**/.env*
+evidence/midtest_shared/**/*.pem
+evidence/midtest_shared/**/*.key
+evidence/midtest_shared/**/requests/
+evidence/midtest_shared/**/workspace_snapshot/
 phase2_a_results/
+
+# Original input archive is redundant with the extracted Markdown inputs.
+Mid_Test.zip

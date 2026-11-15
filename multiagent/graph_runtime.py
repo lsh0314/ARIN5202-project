@@ -7,6 +7,7 @@ Only an explicit, published human interrupt can be resumed by the public API.
 import copy
 import json
 import sqlite3
+import time
 from contextlib import contextmanager, closing
 from typing import TypedDict
 from uuid import uuid4
@@ -16,7 +17,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from .chat import TaskResult, Turn
+from .chat import TaskResult, Turn, role_snapshot
 from .graph_prompts import ACCEPT, HUMAN_ACTIONS, PLAIN_ACCEPT
 from .human import ApprovalPreviewChanged, HumanStateError, canonical, digest
 from .results import NumericReport, validate_report, render_report
@@ -31,6 +32,13 @@ class GraphState(TypedDict):
 class GraphRuntimeMixin:
     human_enabled = False
     graph_version = 1
+
+    def _check_time_budget(self):
+        if getattr(self, '_active_started', None) is not None and self.max_seconds is not None:
+            elapsed = self._prior_elapsed + time.monotonic() - self._active_started
+            if elapsed >= self.max_seconds:
+                from .orchestrator import ProtocolError
+                raise ProtocolError('Task active time budget exhausted')
 
     @contextmanager
     def _graph(self):
@@ -73,7 +81,10 @@ class GraphRuntimeMixin:
             self.events = self.state['events']
             self.steps = self.state['steps']
             self.max_steps, self.max_depth = self.state['max_steps'], self.state['max_depth']
+            self._check_time_budget()
             function()
+            if self._active_started is not None:
+                self.state['active_seconds'] = self._prior_elapsed + time.monotonic() - self._active_started
             self.state['events'], self.state['steps'] = self.events, self.steps
             return {'snapshot': self.state}
         return execute
@@ -109,6 +120,7 @@ class GraphRuntimeMixin:
 
     def run(self, goal):
         self.text(goal)
+        self._active_started, self._prior_elapsed = time.monotonic(), 0
         self.events, self.steps, self.execution = [], 0, None
         self._execution_context, self._workspace_closed = None, False
         root = str(uuid4())
@@ -116,21 +128,25 @@ class GraphRuntimeMixin:
                       'frames': [], 'events': self.events, 'steps': 0,
                       'max_steps': self.max_steps, 'max_depth': self.max_depth,
                       'human_enabled': self.human_enabled}
+        self.state['roles'] = role_snapshot(self.roles.values())
+        self.state['team_id'] = self.team.id if self.team else None
+        self.state['team_public'] = self.team.public() if self.team else []
+        self.state['max_seconds'] = self.max_seconds
+        self.state['active_seconds'] = 0
         self.state['result_contract'] = self.result_contract
         self.state['verification_policy'] = self.verification_policy
         self.log.start(root, None, 'orchestrator', kind='root')
+        if self.team is not None:
+            self.team.begin(root, goal)
         self.event('started', root, 'orchestrator', goal=goal)
         try:
             extractor = getattr(self.client, 'extract_task_requirements', None)
             self.state['task_requirements'] = None
             if callable(extractor):
                 from .task_requirements import normalize
-                from .orchestrator import ProtocolError
-                if self.steps >= self.max_steps:
-                    raise ProtocolError('No budget for task requirement extraction')
-                self.steps += 1
-                self.state['steps'] = self.steps
-                self.state['task_requirements'] = normalize(extractor(goal), goal)
+                self.state['task_requirements'] = normalize(
+                    self._model_call(lambda: extractor(goal), root, 'orchestrator',
+                                     phase='task_requirements'), goal)
                 self.event('task_requirements', root, 'orchestrator', requirements=self.state['task_requirements'])
             with self._graph() as graph:
                 return self._invoke(graph, {'snapshot': self.state}, self._config(root))
@@ -146,6 +162,11 @@ class GraphRuntimeMixin:
         checkpoint = json.loads(old['checkpoint'])
         if checkpoint.get('version') != self.graph_version or 'graph_config' not in checkpoint:
             raise HumanStateError('Legacy checkpoint: resume with the original pre-LangGraph version')
+        if checkpoint.get('roles', role_snapshot(self.roles.values())) != role_snapshot(self.roles.values()) or checkpoint.get('team_id') != (self.team.id if self.team else None):
+            raise HumanStateError('Team or role identity changed; nothing executed')
+        self.max_seconds = checkpoint.get('max_seconds')
+        self._active_started = time.monotonic()
+        self._prior_elapsed = checkpoint.get('active_seconds', 0)
         with self._graph() as graph:
             config = checkpoint['graph_config']
             saved = graph.get_state(config)
@@ -172,9 +193,17 @@ class GraphRuntimeMixin:
     def _graph_negotiate(self):
         lead, proposals = self.negotiate(self.state['goal'], self.state['root_id'])
         self.state['lead'], self.state['proposals'] = lead, proposals
+        if self.team is not None:
+            public = {'task_id': self.state['root_id'], 'negotiation': {'lead': lead, 'proposals': proposals}}
+            self.team.append_public(public)
+            self.state['team_public'].append(public)
 
     def _graph_open_workspace(self):
-        self._execution_context = self.execution_factory(run_log=self.log, root_task_id=self.state['root_id'])
+        options = dict(run_log=self.log, root_task_id=self.state['root_id'])
+        from .sandbox import ExecutionSession
+        if self.execution_factory is ExecutionSession:
+            options['roles'] = tuple(self.roles.values())
+        self._execution_context = self.execution_factory(**options)
         self.execution = self._execution_context.__enter__()
         self.state['frames'].append(self._frame(self.state['lead'], self.state['goal'],
             self.state['root_id'], 'human', [], self.state['proposals']))
@@ -220,6 +249,11 @@ class GraphRuntimeMixin:
         from .orchestrator import ACTION_PROTOCOL
         frame = self.state['frames'][-1]
         frame['context']['available_evidence_ids'] = list(frame['evidence'])
+        frame['context']['report_schema'] = NumericReport.model_json_schema()
+        if self.team is not None:
+            frame['context']['available_artifacts'] = [
+                {k: a[k] for k in ('id', 'path', 'owner', 'root_id', 'sha256')}
+                for a in self.team.authorized_artifacts(frame['evidence']).values()]
         contract = self.state.get('result_contract')
         if contract is not None:
             frame['context']['numeric_evidence_format'] = 'A JSON object, or unique name=number lines, from a real run. Not prose.'
@@ -283,8 +317,14 @@ class GraphRuntimeMixin:
         frame, action = self.state['frames'][-1], self.state['action']
         child = self._frame(action['to'], action['goal'], frame['task_id'], frame['role'],
                             frame['ancestors'] + [frame['role']])
+        for artifact_id in action.get('artifact_ids', []):
+            artifact = self.team.authorized_artifacts(frame['evidence'])[artifact_id]
+            child['evidence'][artifact_id] = dict(owner=artifact['owner'], operation='publish', path=artifact['path'], stdout=artifact['content'], artifact=artifact)
+        if action.get('artifact_ids'):
+            child['context']['received_artifacts'] = child['evidence'].copy()
         self.event('delegated', frame['task_id'], frame['role'], child_task_id=child['task_id'],
                    recipient=child['role'], goal=child['goal'],
+                   artifact_ids=action.get('artifact_ids', []),
                    shared_input_digest=digest(child['context']['shared_task_input']))
         self.state['frames'].append(child)
 
@@ -453,6 +493,10 @@ class GraphRuntimeMixin:
         if row['kind'] == 'clarify':
             frame['context']['human_answers'].append({'question': pending['question'], 'answer': answer})
             frame['context']['history'].append({'human_clarification': answer, 'request_id': request_id})
+            if self.team is not None and frame['recipient'] == 'human':
+                clarification = {'question': pending['question'], 'answer': answer, 'root_id': self.state['root_id']}
+                self.team.append_public({'clarification': clarification})
+                self.state['team_public'].append({'clarification': clarification})
         else:
             payload = json.loads(row['payload'])
             if canonical(pending['payload']) != canonical(payload):
@@ -500,6 +544,8 @@ class GraphRuntimeMixin:
             TaskResult(frame['task_id'], frame['parent_id'], frame['role'], ('human',), 'task', 'waiting', text),))
 
     def _discard_checkpoint(self):
+        if self.team is not None:
+            return None  # A task rejection is not a team close. Preserve files for inspection.
         try:
             self.execution_factory.discard(self.state['workspace'], self.log, self.state['root_id'])
         except Exception as exc:
@@ -507,6 +553,8 @@ class GraphRuntimeMixin:
             return str(exc)
 
     def _close_workspace(self):
+        if self.team is not None:
+            return
         if self.execution is not None and not self._workspace_closed:
             self._workspace_closed = True
             context = self._execution_context or self.execution
@@ -514,6 +562,9 @@ class GraphRuntimeMixin:
     def _tool(self, frame, action):
         from .orchestrator import ProtocolError
         role, task = frame['role'], frame['task_id']
+        if self.team is not None and action['operation'] in ('publish', 'import_artifact'):
+            self.team.artifact_tool(self, frame, action)
+            return
         if action['operation'] in ('search', 'fetch') and self.web_tools is not None:
             result = self._web_result(frame, action)
         else:
@@ -554,12 +605,12 @@ class GraphRuntimeMixin:
             raise ProtocolError('Tool identity mismatch')
         self.event('tool', task, role, operation=action['operation'], path=action['path'],
                    result_id=result.task_id, status=result.status, output=result.content, stdout=result.stdout)
-        if action['operation'] not in ('search', 'fetch'):
+        if action['operation'] not in ('search', 'fetch', 'publish', 'import_artifact'):
             self.remember(role, frame['goal'], task, result, action['operation'], action['path'])
         if result.status == 'succeeded' and result.stdout is not None:
             frame['evidence'][result.task_id] = {'owner': role, 'operation': action['operation'],
                                                'path': action['path'], 'stdout': result.stdout}
-        if ((action['operation'] in ('create', 'update', 'delete') and result.status == 'succeeded') or
+        if ((action['operation'] in ('create', 'update', 'delete', 'import_artifact') and result.status == 'succeeded') or
                 action['operation'] in ('run', 'test')):
             frame['revision'] += 1
         recent = {'action': action, 'result_id': result.task_id, 'status': result.status, 'output': result.content}

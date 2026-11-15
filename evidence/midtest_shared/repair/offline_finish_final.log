@@ -1,0 +1,45 @@
+.....................................................................<HOME>/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/lib/python3.14/tempfile.py:484: ResourceWarning: Implicitly cleaning up <HTTPError 401: 'test-secret'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+<HOME>/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/lib/python3.14/tempfile.py:484: ResourceWarning: Implicitly cleaning up <HTTPError 401: 'failed'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+<HOME>/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/lib/python3.14/tempfile.py:484: ResourceWarning: Implicitly cleaning up <HTTPError 404: 'failed'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+<HOME>/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/lib/python3.14/tempfile.py:484: ResourceWarning: Implicitly cleaning up <HTTPError 500: 'failed'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+.................<HOME>/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/lib/python3.14/tempfile.py:484: ResourceWarning: Implicitly cleaning up <HTTPError 400: 'bad schema'>
+  _warnings.warn(self.warn_message, ResourceWarning)
+..................................................................................................................................................................................................................................................................................usage: python -m unittest [-h] [--message MESSAGE] [--roles ROLES] [--to TO]
+                          [--script SCRIPT] [--task TASK]
+                          [--evaluate EVALUATE] [--rescore RESCORE]
+                          [--evaluation-report EVALUATION_REPORT] [--pending |
+                          --answer REQUEST | --approve REQUEST |
+                          --reject REQUEST] [--response RESPONSE]
+                          [--human-timeout HUMAN_TIMEOUT]
+                          [--verification-policy VERIFICATION_POLICY]
+python -m unittest: error: --verification-policy 需要新 --task；不能替换已暂停任务的验收条件
+.............
+----------------------------------------------------------------------
+Ran 373 tests in 61.554s
+
+OK
+stage=1 status=failed task=a35dfb51-96a4-4c09-96df-a23b408a7bb9 memories=[1]
+stage=2 status=succeeded task=8903c37d-a843-4e78-858f-e70cddc0ea86 memories=[2, 1]
+stage=1 status=failed task=2a7c0dfe-f72e-42cd-93d5-00aa2dde3ba4 memories=[1]
+stage=1 status=failed task=c67718e5-bdc2-4803-a0a4-7ec46fd6e401 memories=[1]
+stage=2 status=succeeded task=33e65098-e320-4c4e-85fb-7253fd198224 memories=[2, 1]
+stage=3 status=succeeded task=5afbe9e0-2663-4517-b8fc-d6a0b0d2ca80 memories=[4, 3, 2]
+stage=1 status=failed task=64a5760c-245b-493c-8068-fd611abf0243 memories=[1]
+stage=2 status=succeeded task=9e5e0619-b55e-445c-9a33-395b500597cf memories=[2, 1]
+stage=3 status=succeeded task=ae50a762-d352-4d7d-b81d-a482e505e67c memories=[4, 3, 2]
+stage=1 status=failed task=8a31064b-195c-4a36-91c9-829952e6fc73 memories=[1]
+stage=2 status=succeeded task=b7c968bb-58bb-424b-b0c7-f37fcf3eb430 memories=[2, 1]
+stage=3 status=succeeded task=44dae8d9-7780-444d-aa16-03eccc3d999e memories=[4, 3, 2]
+stage=1 status=failed task=14c72ef6-16bd-4db5-aa60-f0affb38e4e4 memories=[1]
+stage=2 status=succeeded task=45e756aa-b4d1-4696-8166-b088413872b9 memories=[2, 1]
+stage=3 status=succeeded task=e1f79688-7236-4f36-aa8f-d3741afda7d3 memories=[4, 3, 2]
+协作轨迹：/var/folders/_k/sw13mgrj4jn8byl464l0vs_00000gn/T/tmp54shrsn_/traces/root.md
+
+任务 root | task | succeeded
+协作轨迹：/var/folders/_k/sw13mgrj4jn8byl464l0vs_00000gn/T/tmp54shrsn_/traces/root.md
+
+任务 root | task | waiting

@@ -1,15 +1,20 @@
 """Small HKGAI HTTP adapter; no third-party SDK or alternate provider."""
 import json
 import os
+import ssl
 from http.client import HTTPException
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 
 class ModelError(Exception):
     pass
+
+
+class TransientModelError(ModelError):
+    """Sanitized retryable transport failure; the orchestrator owns retry budgets."""
 
 
 def load_env(path=Path('.env')):
@@ -110,9 +115,13 @@ class HKGAIClient:
                 advice = '请求受限或额度不足；检查服务方限流信息。'
             else:
                 advice = '请核对接口、授权或服务状态。'
-            raise ModelError('HKGAI HTTP %s%s；%s' % (exc.code, detail, advice)) from None
-        except (OSError, HTTPException):
-            raise ModelError('HKGAI 网络连接失败、超时或响应传输中断；未自动重试。') from None
+            error_type = TransientModelError if exc.code in (502, 503, 504) else ModelError
+            raise error_type('HKGAI HTTP %s%s；%s' % (exc.code, detail, advice)) from None
+        except (OSError, HTTPException) as exc:
+            reason = exc.reason if isinstance(exc, URLError) else exc
+            error_type = (ModelError if isinstance(reason, ssl.SSLError)
+                          else TransientModelError)
+            raise error_type('HKGAI 网络连接失败、超时或响应传输中断。') from None
         except (ValueError, KeyError, IndexError, TypeError):
             raise ModelError('HKGAI 响应格式异常或回答为空。') from None
 

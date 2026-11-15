@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from uuid import uuid4
 
-from .chat import ChatSession, ROLES
+from .chat import ChatSession, ROLES, load_roles
 from .hkgai import HKGAIClient, ModelError, load_env
 from .runtime import configure_utf8_stdio
 from .runlog import SQLiteRunLog
@@ -38,14 +38,22 @@ def display(turn):
             result.role_id, result.status, result.task_id, result.content))
 
 
-def run_task(client, goal=None, *, human=False, request_id=None, decision=None, answer=None, timeout=300, verification_policy=None):
+def run_task(client, goal=None, *, human=False, request_id=None, decision=None, answer=None, timeout=300, verification_policy=None, roles=None):
     configure_utf8_stdio()
     def progress(event):
         print('[%s] %s | %s' % (event['kind'], event['role'], event['task_id']), flush=True)
     try:
         log = SQLiteRunLog()
-        orchestrator = (HumanOrchestrator(client, log, on_event=progress, human_timeout=timeout, verification_policy=verification_policy, adapters=configured_adapters(), web_tools=WebTools())
-                        if human else Orchestrator(client, log, on_event=progress, verification_policy=verification_policy))
+        if roles is None:
+            if request_id:
+                from .human import HumanStore
+                from .chat import Role
+                saved_roles = json.loads(HumanStore(log).get(request_id)['checkpoint']).get('roles')
+                roles = tuple(Role(**r) for r in saved_roles) if saved_roles else ROLES
+            else:
+                roles = ROLES
+        orchestrator = (HumanOrchestrator(client, log, on_event=progress, human_timeout=timeout, verification_policy=verification_policy, adapters=configured_adapters(), web_tools=WebTools(), roles=roles)
+                        if human else Orchestrator(client, log, on_event=progress, verification_policy=verification_policy, roles=roles))
     except (OSError, sqlite3.Error, ValueError) as exc:
         print('任务存储初始化失败：%s。任务未启动。' % exc, file=sys.stderr)
         return 1
@@ -99,7 +107,7 @@ def run_group_script(session, message, script):
         display(chat)
         if chat.status != 'succeeded':
             raise ModelError('群聊未完成，已停止沙箱执行。')
-        with ExecutionSession(run_log=run_log, root_task_id=task_id) as execution:
+        with ExecutionSession(run_log=run_log, root_task_id=task_id, roles=tuple(session.roles.values())) as execution:
             turn = execution.send(source)
         run_log.finish(task_id, turn.status)
     except (Exception, KeyboardInterrupt) as exc:
@@ -119,7 +127,8 @@ def main(argv=None):
     configure_utf8_stdio()
     parser = argparse.ArgumentParser(description='ARIN5202 HKGAI 对话与沙箱入口')
     parser.add_argument('--message', help='发送单条消息后退出')
-    parser.add_argument('--to', choices=[r.id for r in ROLES], help='指定私聊角色；省略则群聊')
+    parser.add_argument('--roles', type=Path, help='Role JSON or initialization Markdown; omit for legacy pair')
+    parser.add_argument('--to', help='指定私聊角色；省略则群聊')
     parser.add_argument('--script', type=Path, help='在群聊各角色的沙箱运行指定的本地 Python 脚本')
     parser.add_argument('--task', help='自主完成目标（使用 HKGAI 和 Docker）')
     parser.add_argument('--evaluate', type=Path, help='按可信 JSON 样例文件批量运行并评估任务')
@@ -145,6 +154,8 @@ def main(argv=None):
             args.pending, args.answer, args.approve, args.reject,
             args.response is not None, args.verification_policy is not None)):
         parser.error('评估命令不能与聊天、任务或人工请求命令混用')
+    if args.roles and (args.evaluate or args.rescore):
+        parser.error('评估角色应在批次 JSON 的 roles 中配置')
     if args.verification_policy is not None and args.task is None:
         parser.error('--verification-policy 需要新 --task；不能替换已暂停任务的验收条件')
     if not 1 <= args.human_timeout <= 86400:
@@ -173,18 +184,19 @@ def main(argv=None):
         if args.pending:
             return show_pending()
         if args.reject:
-            return run_task(None, human=True, request_id=args.reject, decision='reject')
+            return run_task(None, human=True, request_id=args.reject, decision='reject', roles=load_roles(args.roles) if args.roles else None)
         if args.evaluate is not None:
             from .evaluation import evaluate_file
             return evaluate_file(args.evaluate, args.evaluation_report, HKGAIClient(),
                                  timeout=args.human_timeout)
-        session = ChatSession(HKGAIClient())
+        roles = load_roles(args.roles) if args.roles else ROLES
+        session = ChatSession(HKGAIClient(), roles)
         if args.answer or args.approve:
             return run_task(session.client, human=True, request_id=args.answer or args.approve,
                             decision='answer' if args.answer else 'approve', answer=args.response,
-                            timeout=args.human_timeout)
+                            timeout=args.human_timeout, roles=roles if args.roles else None)
         if args.task is not None:
-            return run_task(session.client, args.task, human=True, timeout=args.human_timeout, verification_policy=verification_policy)
+            return run_task(session.client, args.task, human=True, timeout=args.human_timeout, verification_policy=verification_policy, roles=roles)
         if args.script is not None:
             return run_group_script(session, args.message, args.script)
         if args.message is not None:
@@ -206,7 +218,7 @@ def main(argv=None):
                 continue
             try:
                 if line.startswith('/task '):
-                    run_task(session.client, line[len('/task '):], human=True, timeout=args.human_timeout)
+                    run_task(session.client, line[len('/task '):], human=True, timeout=args.human_timeout, roles=tuple(session.roles.values()))
                     continue
                 if line == '/pending':
                     show_pending()
@@ -223,7 +235,7 @@ def main(argv=None):
                 if line.startswith('/dm '):
                     parts = line.split(maxsplit=2)
                     if len(parts) != 3:
-                        raise ValueError('用法：/dm analyst|reviewer 消息')
+                        raise ValueError('用法：/dm 角色编号 消息')
                     _, target, line = parts
                 elif line.startswith('/group '):
                     line = line[len('/group '):]

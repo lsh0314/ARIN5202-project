@@ -11,13 +11,20 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 
+from .chat import Role
 from .results import StrictModel
 from .verification import check_delivery, normalize_policy
 
 CaseId = Annotated[str, StringConstraints(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')]
 Goal = Annotated[str, StringConstraints(min_length=1, max_length=24000)]
 ExpectedText = Annotated[str, StringConstraints(min_length=1, max_length=4000)]
-RoleId = Literal['analyst', 'reviewer']
+RoleId = Annotated[str, StringConstraints(pattern=r'^[a-z][a-z0-9_]{0,31}$')]
+
+
+class EvaluationRole(StrictModel):
+    id: RoleId
+    name: str
+    instructions: str
 
 
 class Expectations(StrictModel):
@@ -50,10 +57,15 @@ class EvaluationCase(Expectations):
 
 class EvaluationBatch(StrictModel):
     version: Literal[1] = 1
+    roles: list[EvaluationRole] | None = None
     cases: list[EvaluationCase] = Field(min_length=1, max_length=100)
 
     @model_validator(mode='after')
     def unique_case_ids(self):
+        from .chat import ROLES, Role, validate_roles
+        roles = validate_roles(tuple(Role(**r.model_dump()) for r in self.roles) if self.roles is not None else ROLES)
+        if any(set(case.role_expectations) - {r.id for r in roles} for case in self.cases):
+            raise ValueError('Unknown expected role in configured team')
         ids = [case.id for case in self.cases]
         if len(ids) != len(set(ids)):
             raise ValueError('Evaluation case IDs must be unique')
@@ -382,7 +394,8 @@ def evaluate_file(cases_path, report_path, client, timeout=300):
                   file=sys.stderr, flush=True)
         return HumanOrchestrator(client, run_log, on_event=progress, human_timeout=timeout,
                                  adapters=configured_adapters(), web_tools=WebTools(),
-                                 verification_policy=case.verification_policy)
+                                 verification_policy=case.verification_policy,
+                                 **({'roles': tuple(Role(**r.model_dump()) for r in batch.roles)} if batch.roles is not None else {}))
 
     def save_case(result, runner, partial):
         _write_report(report_path, {**partial, **metadata})

@@ -1,5 +1,6 @@
 """Routing contracts for B (role IDs) and C (task IDs/results)."""
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, asdict
 from typing import Optional
 from uuid import uuid4
 
@@ -17,6 +18,34 @@ ROLES = (
     Role('analyst', '分析员', '你擅长分析问题、比较文本、核对推理并提出有依据的答案。'),
     Role('reviewer', '审阅员', '你擅长检查依据、错误、遗漏和不确定性，也能独立回答问题。'),
 )
+
+
+def validate_roles(roles):
+    roles = tuple(roles)
+    if not 1 <= len(roles) <= 16:
+        raise ValueError('Expected 1..16 roles')
+    if any(not isinstance(r, Role) or not re.fullmatch(r'[a-z][a-z0-9_]{0,31}', r.id)
+           or r.id in ('human', 'orchestrator') or not r.name.strip()
+           or not r.instructions.strip() or len(r.instructions) > 12000 for r in roles):
+        raise ValueError('Invalid role identity or instructions')
+    if len({r.id for r in roles}) != len(roles):
+        raise ValueError('角色编号必须非空且唯一。')
+    return roles
+
+
+def role_snapshot(roles):
+    return [asdict(r) for r in validate_roles(roles)]
+
+
+def load_roles(path):
+    import json
+    from pathlib import Path
+    text = Path(path).read_text(encoding='utf-8-sig')
+    if Path(path).suffix == '.json':
+        return validate_roles(Role(**item) for item in json.loads(text))
+    # Read the supplied role document verbatim, never synthesize role instructions.
+    matches = re.findall(r'^## (.+?) \(([a-z][a-z0-9_]*)\)\s*\n\s*```text\n(.*?)\n```', text, re.M | re.S)
+    return validate_roles(Role(identifier, name, prompt) for name, identifier, prompt in matches)
 
 
 @dataclass(frozen=True)
@@ -41,8 +70,10 @@ class Turn:
 
 
 class ChatSession:
-    def __init__(self, client, roles=ROLES):
+    def __init__(self, client, roles=ROLES, persistent=False):
         self.client = client
+        self.persistent = persistent
+        roles = validate_roles(roles)
         self.roles = {role.id: role for role in roles}
         if not self.roles or len(self.roles) != len(roles):
             raise ValueError('角色编号必须非空且唯一。')
@@ -66,7 +97,8 @@ class ChatSession:
             system = {'role': 'system', 'content': (
                 '你是%s，稳定角色编号为 %s。%s\n'
                 '当前频道为 %s。只依据本频道提供的信息回答；不要虚构工具执行、搜索或其他角色的回复。'
-                '当前版本仅支持文本对话，没有工具或持久记忆。'
+                + ('当前聊天只支持文本，不执行工具；本频道历史由团队持久保存。' if self.persistent else
+                   '当前版本仅支持文本对话，没有工具或持久记忆。')
             ) % (role.name, role.id, role.instructions, channel)}
             messages = [system] + [dict(item) for item in history] + [dict(current)]
             try:

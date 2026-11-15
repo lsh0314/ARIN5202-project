@@ -1,0 +1,71 @@
+{
+  "status": "delivered_with_quality_limits",
+  "method": "Local inspection of actual fetched evidence and unmodified delivered article",
+  "issues": [
+    "Root summary contains an irrelevant October 14 ceremony/year note apparently carried from Task 1; it is absent from delivered article.",
+    "Opening claims sometimes generalize old detectors; article later notes version drift and limits 2026 applicability.",
+    "Vendor/university first-party pages were inaccessible; article explicitly marks secondary claims unknown/unverified.",
+    "No independent reproduction of detector experiments.",
+    "Publication dates and numerical details not comprehensively independently audited.",
+    "Fact checker used many searches; inefficient but bounded by unchanged request budget."
+  ],
+  "numeric_strings_in_fetched_sources": [
+    {
+      "result_id": "689d8e95-bb4b-4869-b44e-1588aab491ff",
+      "url": "https://link.springer.com/article/10.1007/s40979-023-00146-z?error=cookies_not_supported&code=e9a613fa-eee2-4937-b3c8-4654e58dbc7a",
+      "found": [
+        "25 December"
+      ]
+    },
+    {
+      "result_id": "c426dffc-1eac-4fe6-beea-49f147fef40f",
+      "url": "https://arxiv.org/html/2304.02819v3",
+      "found": [
+        "61.22",
+        "11.77",
+        "91"
+      ]
+    },
+    {
+      "result_id": "52f5827f-9739-488b-8f6b-8f1ffddd01f0",
+      "url": "https://arxiv.org/html/2304.02819v3",
+      "found": [
+        "61.22",
+        "11.77",
+        "91"
+      ]
+    },
+    {
+      "result_id": "d9345647-7635-4578-bf8a-9c9922e7124e",
+      "url": "https://link.springer.com/article/10.1007/s40979-023-00146-z?error=cookies_not_supported&code=85620816-5072-4346-b0b0-28f0a4ff6881",
+      "found": [
+        "25 December"
+      ]
+    },
+    {
+      "result_id": "f88132e7-8e91-4918-ae70-1fa4e6dfd9b8",
+      "url": "https://arxiv.org/html/2303.11156v4",
+      "found": [
+        "99.3",
+        "96.5",
+        "25.2"
+      ]
+    },
+    {
+      "result_id": "cc3f93ed-9e2e-44b3-922c-31fd15a7770b",
+      "url": "https://en.wikipedia.org/wiki/AI_detector",
+      "found": [
+        "91",
+        "10 July"
+      ]
+    },
+    {
+      "result_id": "52135fd8-2c68-4b57-97eb-b1aea625cdf9",
+      "url": "https://hai.stanford.edu/news/ai-detectors-biased-against-non-native-english-writers",
+      "found": [
+        "61.22",
+        "91"
+      ]
+    }
+  ]
+}

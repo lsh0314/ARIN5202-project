@@ -1,0 +1,30 @@
+{
+  "mode": "controlled_model_real_cli",
+  "docker": true,
+  "live_hkgai": false,
+  "python": "3.14.7",
+  "optimization": 0,
+  "github_write": false,
+  "cases": {
+    "chat": {
+      "status": "passed",
+      "model_calls": 6
+    },
+    "approve": {
+      "status": "passed",
+      "root": "2dc10391-20a8-496d-924b-70740bbc1df7",
+      "terminal": "succeeded",
+      "writes": 1
+    },
+    "reject": {
+      "status": "passed",
+      "root": "7c57f1d2-bf44-4c38-a28c-6967642e4dee",
+      "terminal": "rejected",
+      "writes": 0
+    },
+    "docker_recovery": {
+      "status": "passed"
+    }
+  },
+  "status": "passed"
+}

@@ -8,7 +8,7 @@ from dataclasses import replace
 from typing import Optional
 from uuid import uuid4
 from .filetools import tool_source
-from .chat import ROLES, TaskResult, Turn
+from .chat import ROLES, Role, TaskResult, Turn, validate_roles, role_snapshot
 from .runlog import SQLiteRunLog
 
 
@@ -16,13 +16,14 @@ class ExecutionSession:
     """One private volume per role; volumes live until close(). No host mounts."""
     def __init__(self, image='python:3.12-slim', timeout=15,
                  run_log: Optional[SQLiteRunLog] = None,
-                 root_task_id: Optional[str] = None):
+                 root_task_id: Optional[str] = None, roles=ROLES):
         if timeout <= 0:
             raise ValueError('timeout must be positive')
         self.image, self.timeout = image, timeout
         self.run_log = run_log
         self.root_task_id = root_task_id
-        self.roles = tuple(r.id for r in ROLES)
+        self.role_config = validate_roles(roles)
+        self.roles = tuple(r.id for r in self.role_config)
         self.prefix = 'arin-b-' + uuid4().hex
         self.volumes = {}
         self.workspace_dirs = {role: secrets.token_hex(16) for role in self.roles}
@@ -64,12 +65,13 @@ class ExecutionSession:
             raise ValueError('Only active role workspaces can be checkpointed')
         return {'prefix': self.prefix, 'volumes': dict(self.volumes),
                 'workspace_dirs': dict(self.workspace_dirs),
-                'image': self.image, 'timeout': self.timeout}
+                'image': self.image, 'timeout': self.timeout, 'roles': role_snapshot(self.role_config)}
 
     @classmethod
     def _from_checkpoint(cls, snapshot, run_log, root_task_id):
         session = cls(image=snapshot['image'], timeout=snapshot['timeout'],
-                      run_log=run_log, root_task_id=root_task_id)
+                      run_log=run_log, root_task_id=root_task_id,
+                      roles=tuple(Role(**r) for r in snapshot['roles']) if 'roles' in snapshot else ROLES)
         prefix = snapshot['prefix']
         if (not re.fullmatch(r'arin-b-[0-9a-f]{32}', prefix) or
                 snapshot['volumes'] != {role: prefix + '-' + role for role in session.roles}):
@@ -231,8 +233,13 @@ def main(argv=None):
     from .__main__ import display
     parser = argparse.ArgumentParser(description='Execute an explicit Python script in role sandboxes (no LLM)')
     parser.add_argument('--script', required=True, help='Trusted local Python source file')
-    parser.add_argument('--to', choices=[r.id for r in ROLES])
+    parser.add_argument('--roles', type=Path)
+    parser.add_argument('--to')
     args = parser.parse_args(argv)
+    from .chat import load_roles
+    roles = load_roles(args.roles) if args.roles else ROLES
+    if args.to is not None and args.to not in {r.id for r in roles}:
+        parser.error('Unknown role')
     root = str(uuid4())
     try:
         run_log = SQLiteRunLog()
@@ -243,7 +250,7 @@ def main(argv=None):
     turn = None
     try:
         source = Path(args.script).read_text(encoding='utf-8')
-        with ExecutionSession(run_log=run_log, root_task_id=root) as session:
+        with ExecutionSession(run_log=run_log, root_task_id=root, roles=roles) as session:
             turn = session.send(source, args.to)
         if turn is None:
             raise RuntimeError('Sandbox entry completed without a task result')

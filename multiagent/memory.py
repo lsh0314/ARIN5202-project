@@ -3,7 +3,7 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Optional, Tuple
 
-from .chat import ROLES
+from .chat import ROLES, validate_roles
 from .runlog import SQLiteRunLog
 
 
@@ -27,7 +27,8 @@ class Experience:
 
 
 class SQLiteRoleMemory:
-    def __init__(self, run_log: SQLiteRunLog):
+    def __init__(self, run_log: SQLiteRunLog, roles=ROLES):
+        self.roles = {r.id for r in validate_roles(roles)}
         self.log = run_log
         with self.log._transaction() as connection:
             connection.execute('''
@@ -45,9 +46,8 @@ class SQLiteRoleMemory:
                 ON role_experiences(owner, memory_id)
             ''')
 
-    @staticmethod
-    def _role(role: str) -> None:
-        if role not in {item.id for item in ROLES}:
+    def _role(self, role: str) -> None:
+        if role not in self.roles:
             raise ValueError('Unknown memory owner')
 
     @staticmethod

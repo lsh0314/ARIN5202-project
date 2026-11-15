@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang='zh-CN'>
+<head>
+<meta charset='utf-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1'>
+<title>会议室使用统计仪表盘</title>
+<style>
+  :root { --line:#d0d7de; }
+  body { font-family:-apple-system,'Segoe UI','Microsoft YaHei',sans-serif; margin:0; padding:16px; background:#f6f8fa; color:#24292f; }
+  h1 { font-size:20px; margin:0 0 8px; }
+  h2 { font-size:15px; margin:12px 0 8px; }
+  .note { background:#fff8e1; border:1px solid #f0d58c; padding:10px 12px; border-radius:6px; font-size:13px; line-height:1.8; }
+  .panel { background:#fff; border:1px solid var(--line); border-radius:8px; padding:12px; margin-top:12px; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  label { font-size:13px; margin-right:4px; }
+  input, button { font-size:14px; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  button { cursor:pointer; }
+  button.primary { background:#1f6feb; color:#fff; border-color:#1f6feb; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { border-bottom:1px solid var(--line); padding:6px; text-align:left; vertical-align:middle; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:10px; margin-top:12px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  .card .k { font-size:12px; color:#57606a; }
+  .card .v { font-size:20px; font-weight:700; margin-top:4px; }
+  .barwrap { background:#eaeef2; border-radius:4px; height:14px; width:100%; overflow:hidden; }
+  .barfill { background:#1f6feb; height:14px; }
+  #heat { display:flex; gap:3px; overflow-x:auto; padding-bottom:4px; }
+  .hmcell { flex:1 0 auto; min-width:36px; border-radius:4px; padding:4px 2px; text-align:center; }
+  .hmcell .hmt { font-size:10px; }
+  .hmcell .hmn { font-size:13px; font-weight:700; }
+  .hint { font-size:12px; color:#57606a; margin-top:6px; }
+  .scroll { overflow-x:auto; }
+</style>
+</head>
+<body>
+<h1>会议室使用统计仪表盘</h1>
+<p><a href='/'>← 返回预订页面</a></p>
+<p class='note'>
+  数据来源：本系统的预订记录（与预订页共用同一份 bookings.db）。<br>
+  统计区间<b>包含首尾两天</b>；默认显示<b>最近 30 天（含今天及此前 29 天）</b>，可自由选择其他范围。<br>
+  <b>取消统计自本次升级起累积</b>：升级前已被删除的取消记录无法追溯，早期区间显示的取消数可能偏少，属正常现象。<br>
+  取消率 = 所选预订使用日期范围内的已取消数 ÷（有效预订数＋已取消数）；分母为 0 时显示「无数据」。<br>
+  总预订时长只计未取消（有效）预订；繁忙日期按预订使用日期统计，繁忙时段按实际占用的 30 分钟时段累计。
+</p>
+
+<div class='panel'>
+  <div class='row'>
+    <label for='from'>开始日期</label><input type='date' id='from'>
+    <label for='to'>结束日期</label><input type='date' id='to'>
+    <button id='btn-refresh' class='primary'>刷新统计</button>
+    <button id='btn-30'>最近 30 天</button>
+    <button id='btn-7'>最近 7 天</button>
+    <button id='btn-month'>本月</button>
+  </div>
+  <div class='hint' id='range-info'></div>
+</div>
+
+<div class='cards' id='cards'></div>
+
+<div class='panel'>
+  <h2>会议室使用情况（按总预订时长降序，便于识别高频/低频会议室）</h2>
+  <div class='scroll'>
+  <table>
+    <thead><tr><th>会议室</th><th>预订次数</th><th>总预订时长(小时)</th><th>使用率</th><th>取消次数</th><th>取消率</th><th>时长对比</th></tr></thead>
+    <tbody id='room-rows'></tbody>
+  </table>
+  </div>
+  <div class='hint'>使用率 = 该会议室总预订时长 ÷（区间天数 × 每日可预订 12 小时），仅用于相对比较。</div>
+</div>
+
+<div class='panel'>
+  <h2>按星期几的预订分布</h2>
+  <div id='weekday'></div>
+</div>
+
+<div class='panel'>
+  <h2>30 分钟时段占用热力图（08:00-20:00，颜色越深占用越多）</h2>
+  <div id='heat'></div>
+  <div class='hint' id='heat-hint'></div>
+</div>
+
+<div id='msg'></div>
+
+<script>
+const API_BASE = '';
+const $ = function (id) { return document.getElementById(id); };
+function pad(n) { return (n < 10 ? '0' : '') + n; }
+function fmt(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+function today() { const d = new Date(); d.setHours(0,0,0,0); return d; }
+function addDays(d, n) { const x = new Date(d.getTime()); x.setDate(x.getDate() + n); return x; }
+function rangeDays(a, b) { return Math.round((b - a) / 86400000) + 1; }
+function rateText(v) { return (v === null || v === undefined) ? '无数据' : (v + '%'); }
+function heatColor(r) {
+  r = Math.max(0, Math.min(1, r));
+  const rr = Math.round(230 + (31 - 230) * r);
+  const gg = Math.round(240 + (111 - 240) * r);
+  const bb = Math.round(251 + (235 - 251) * r);
+  return 'rgb(' + rr + ',' + gg + ',' + bb + ')';
+}
+function heatText(r) { return r > 0.55 ? '#ffffff' : '#24292f'; }
+
+function setLastDays(n) { const to = today(); const from = addDays(to, -(n - 1)); $('from').value = fmt(from); $('to').value = fmt(to); }
+function setThisMonth() { const to = today(); const from = new Date(to.getFullYear(), to.getMonth(), 1); $('from').value = fmt(from); $('to').value = fmt(to); }
+
+function renderCards(d) {
+  const t = d.totals;
+  const items = [
+    ['总预订次数（有效）', t.bookings + ' 次'],
+    ['总预订时长（有效）', t.total_hours + ' 小时'],
+    ['取消次数', t.cancelled + ' 次'],
+    ['取消率', rateText(t.cancel_rate)],
+    ['最忙日期', d.busiest_date ? (d.busiest_date.date + '（' + d.busiest_date.bookings + ' 次）') : '无数据'],
+    ['最忙时段', d.busiest_slot ? (d.busiest_slot.start + '-' + d.busiest_slot.end + '（' + d.busiest_slot.count + ' 次）') : '无数据']
+  ];
+  $('cards').innerHTML = items.map(function (it) {
+    return `<div class='card'><div class='k'>${it[0]}</div><div class='v'>${it[1]}</div></div>`;
+  }).join('');
+}
+
+function renderRooms(d) {
+  const rooms = d.rooms.slice().sort(function (a, b) { return b.total_minutes - a.total_minutes; });
+  const maxMin = Math.max(1, ...rooms.map(function (r) { return r.total_minutes; }));
+  const to = new Date(d.to + 'T00:00:00'); const from = new Date(d.from + 'T00:00:00');
+  const days = Math.max(1, rangeDays(from, to));
+  const capMin = days * 12 * 60;
+  $('room-rows').innerHTML = rooms.map(function (r) {
+    const pct = Math.round((r.total_minutes / capMin) * 1000) / 10;
+    const w = Math.round((r.total_minutes / maxMin) * 100);
+    return `<tr><td>${r.room_name}</td><td>${r.bookings}</td><td>${r.total_hours}</td><td>${pct}%</td>` +
+           `<td>${r.cancelled}</td><td>${rateText(r.cancel_rate)}</td>` +
+           `<td><div class='barwrap'><div class='barfill' style='width:${w}%'></div></div></td></tr>`;
+  }).join('');
+}
+
+function renderWeekday(list) {
+  const max = Math.max(1, ...list.map(function (w) { return w.bookings; }));
+  const W = 700, H = 190, base = H - 30, bw = (W - 40) / list.length;
+  let s = '';
+  list.forEach(function (w, i) {
+    const h = Math.round((base - 20) * (w.bookings / max));
+    const x = 40 + i * bw + 10;
+    const y = base - h;
+    s += `<rect x='${x}' y='${y}' width='${bw - 20}' height='${h}' fill='#1f6feb' rx='3'></rect>`;
+    s += `<text x='${x + (bw - 20) / 2}' y='${y - 5}' font-size='12' text-anchor='middle' fill='#24292f'>${w.bookings}</text>`;
+    s += `<text x='${x + (bw - 20) / 2}' y='${H - 10}' font-size='13' text-anchor='middle' fill='#57606a'>${w.name}</text>`;
+  });
+  s += `<line x1='40' y1='${base}' x2='${W - 10}' y2='${base}' stroke='#d0d7de'></line>`;
+  $('weekday').innerHTML = `<svg viewBox='0 0 ${W} ${H}' width='100%' height='${H}' preserveAspectRatio='xMidYMid meet'>${s}</svg>`;
+}
+
+function renderHeat(slots) {
+  const max = Math.max(1, ...slots.map(function (x) { return x.count; }));
+  $('heat').innerHTML = slots.map(function (x) {
+    const r = x.count / max;
+    return `<div class='hmcell' style='background:${heatColor(r)};color:${heatText(r)}' title='${x.start}-${x.end}：${x.count} 次'>` +
+           `<div class='hmt'>${x.start}</div><div class='hmn'>${x.count}</div></div>`;
+  }).join('');
+  $('heat-hint').textContent = '峰值时段占用 ' + max + ' 次/30 分钟（所有会议室合计）。';
+}
+
+function render(d) {
+  renderCards(d);
+  renderRooms(d);
+  renderWeekday(d.weekday);
+  renderHeat(d.slots);
+  $('range-info').textContent = '当前统计区间：' + d.from + ' ～ ' + d.to + '（含首尾两天）。' + (d.cancel_note || '');
+}
+
+async function refresh() {
+  const from = $('from').value, to = $('to').value;
+  if (!from || !to) { return; }
+  try {
+    const res = await fetch(API_BASE + '/api/analytics?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to));
+    let data = {};
+    try { data = await res.json(); } catch (e) { data = {}; }
+    if (!res.ok) { throw new Error(data.error || ('HTTP ' + res.status)); }
+    render(data);
+  } catch (e) {
+    $('cards').innerHTML = `<div class='card'><div class='k'>加载失败</div><div class='v' style='font-size:14px;color:#b42318'>${e.message}</div></div>`;
+  }
+}
+
+setLastDays(30);
+$('btn-refresh').onclick = refresh;
+$('btn-30').onclick = function () { setLastDays(30); refresh(); };
+$('btn-7').onclick = function () { setLastDays(7); refresh(); };
+$('btn-month').onclick = function () { setThisMonth(); refresh(); };
+refresh();
+</script>
+</body>
+</html>
