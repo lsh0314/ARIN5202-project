@@ -1,6 +1,7 @@
 """Host-side, role-scoped lessons grounded in completed tool records."""
 import re
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from typing import Optional, Tuple
 
 from .chat import ROLES
@@ -27,8 +28,11 @@ class Experience:
 
 
 class SQLiteRoleMemory:
-    def __init__(self, run_log: SQLiteRunLog):
+    def __init__(self, run_log: SQLiteRunLog, roles=ROLES):
         self.log = run_log
+        self.role_ids = {role if isinstance(role, str) else role.id for role in roles}
+        if not self.role_ids:
+            raise ValueError('At least one memory owner role is required')
         with self.log._transaction() as connection:
             connection.execute('''
                 CREATE TABLE IF NOT EXISTS role_experiences (
@@ -45,9 +49,8 @@ class SQLiteRoleMemory:
                 ON role_experiences(owner, memory_id)
             ''')
 
-    @staticmethod
-    def _role(role: str) -> None:
-        if role not in {item.id for item in ROLES}:
+    def _role(self, role: str) -> None:
+        if role not in self.role_ids:
             raise ValueError('Unknown memory owner')
 
     @staticmethod
@@ -74,12 +77,19 @@ class SQLiteRoleMemory:
                       operation: str, path: str, status: str,
                       output: str) -> Optional[int]:
         self._role(role)
-        record = self.log.get(source_task_id)
-        if (record is None or record.owner != role or record.status != status or
-                record.ended_at is None or record.parent_task_id is None):
+        with self.log._transaction() as connection:
+            record = connection.execute('''
+                SELECT source.owner AS source_owner, source.status AS source_status,
+                       source.ended_at, source.parent_task_id,
+                       parent.owner AS parent_owner, parent.parent_task_id AS grandparent_id
+                FROM task_runs AS source
+                LEFT JOIN task_runs AS parent ON parent.task_id = source.parent_task_id
+                WHERE source.task_id = ?
+            ''', (source_task_id,)).fetchone()
+        if (record is None or record['source_owner'] != role or record['source_status'] != status or
+                record['ended_at'] is None or record['parent_task_id'] is None):
             raise ValueError('Memory source must be a completed tool task owned by this role')
-        parent = self.log.get(record.parent_task_id)
-        if parent is None or parent.owner != role or parent.parent_task_id is None:
+        if record['parent_owner'] != role or record['grandparent_id'] is None:
             raise ValueError('Memory tool source must belong to this role execution task')
         if not goal.strip() or operation not in ('create', 'read', 'update', 'delete', 'run', 'test'):
             raise ValueError('Invalid memory goal or tool operation')
@@ -122,6 +132,14 @@ class SQLiteRoleMemory:
         query = _terms(goal[:2000])
         if not query:
             return ()
+
+        # Cache lexical work only within this lookup, never database validity or results.
+        @lru_cache(maxsize=128)
+        def score_goal(text):
+            terms = frozenset(_terms(text))
+            shared = len(query & terms)
+            return terms, shared, shared / len(query | terms)
+
         matches = []
         with self.log._transaction() as connection:
             rows = connection.execute('''
@@ -133,12 +151,10 @@ class SQLiteRoleMemory:
                 ORDER BY e.memory_id DESC
             ''', (role, role))
             for row in rows:
-                terms = _terms(row['goal'])
-                shared = len(query & terms)
-                score = shared / len(query | terms)
+                terms, shared, score = score_goal(row['goal'])
                 if (shared < 2 and query != terms) or score < 0.15:
                     continue
-                key = (frozenset(terms), row['kind'], row['lesson'])
+                key = (terms, row['kind'], row['lesson'])
                 if any(item[2] == key for item in matches):
                     continue
                 experience = Experience(row['memory_id'], row['source_task_id'],

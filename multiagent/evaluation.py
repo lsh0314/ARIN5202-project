@@ -92,9 +92,12 @@ class StoredReport(BaseModel):
     started_at: str
     interrupted: bool
     cases: list[StoredCase]
+    evidence_complete: bool | None = None
 
     @model_validator(mode='after')
     def matching_cases(self):
+        if 'evidence_complete' in self.model_fields_set and self.evidence_complete is None:
+            raise ValueError('Evidence completeness must be a boolean')
         ids = [case.id for case in self.cases]
         roots = [case.task_id for case in self.cases if case.task_id is not None]
         if len(set(ids)) != len(ids) or len(set(roots)) != len(roots):
@@ -446,8 +449,15 @@ def rescore_file(source_path, report_path):
     report = {**_report(batch, results, source.started_at, source.interrupted),
               'run_db': str(db.resolve()), 'engine': source.engine,
               'rescored_from': str(Path(source_path).resolve())}
+    if source.evidence_complete is not None:
+        report['evidence_complete'] = source.evidence_complete
     report_path = Path(report_path)
     _reserve_report(report_path)
     _write_report(report_path, report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    return _exit_code(report)
+    code = _exit_code(report)
+    if source.evidence_complete is False:
+        print('Evidence incomplete; rescoring does not restore missing artifacts.', file=sys.stderr)
+        if code == 0:
+            return 1
+    return code

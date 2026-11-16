@@ -33,10 +33,25 @@ class SourceValidationTests(unittest.TestCase):
 
     def test_persistent_invalid_source_is_never_written_or_executed(self):
         bad=dict(action='tool',operation='create',path='test.py',content=BAD)
-        result,runner,client=self.run_actions([bad,bad])
+        result,runner,client=self.run_actions([bad,bad,bad])
         self.assertEqual(result.status,'failed')
         self.assertEqual(runner.execution.calls,[])
-        self.assertEqual(len(client.requests),7)
+        self.assertEqual(len(client.requests),8)
+
+    def test_syntax_error_after_protocol_repair_gets_one_bounded_correction(self):
+        extra=dict(action='tool',operation='create',path='test.py',
+                   content='print("ok")\n',content_encoding=None)
+        malformed=dict(action='tool',operation='create',path='test.py',
+                       lines=['def broken(:'])
+        corrected=dict(action='tool',operation='create',path='test.py',
+                       lines=['print("ok")'])
+        result,runner,client=self.run_actions([extra,malformed,corrected,FINISH])
+        self.assertEqual(result.status,'succeeded',result.results)
+        self.assertEqual(runner.execution.calls,[('analyst','create','test.py','print("ok")')])
+        invalid=[event for event in runner.events if event['kind']=='invalid_response']
+        self.assertEqual(len(invalid),2)
+        self.assertIn('line=1',invalid[1]['error'])
+        self.assertEqual(len(client.requests),9)
 
     def test_extra_fields_and_invalid_syntax_are_corrected_in_the_same_retry(self):
         bad=dict(action='tool',operation='create',path='test.py',content=BAD,content_note=None)

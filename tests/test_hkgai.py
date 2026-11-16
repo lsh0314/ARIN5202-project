@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import ssl
 import tempfile
 import unittest
 from http.client import BadStatusLine, IncompleteRead, RemoteDisconnected
@@ -9,7 +10,9 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 from multiagent.chat import ChatSession
-from multiagent.hkgai import HKGAIClient, ModelError, NoRedirect, load_env
+from multiagent.hkgai import (
+    HKGAIClient, ModelError, NoRedirect, RetryableModelError, load_env,
+)
 
 
 def isolated_environment(**values):
@@ -90,6 +93,20 @@ class AdapterTests(unittest.TestCase):
             self.assertIn(advice, str(caught.exception))
             self.assertNotIn('sensitive body', str(caught.exception))
             self.assertNotIn('test-secret', str(caught.exception))
+            if status not in (502, 503, 504):
+                self.assertIs(type(caught.exception), ModelError)
+
+
+    def test_gateway_timeouts_are_marked_for_opt_in_retry(self):
+        client = HKGAIClient()
+        for status in (502, 503, 504):
+            error = HTTPError(client.url, status, 'failed', {}, io.BytesIO(b'{}'))
+            with self.subTest(status=status), \
+                    patch.object(client.opener, 'open', side_effect=error):
+                with self.assertRaises(RetryableModelError) as caught:
+                    client.complete([])
+            self.assertEqual(caught.exception.status_code, status)
+            self.assertIn('HKGAI HTTP %s' % status, str(caught.exception))
 
 
     def test_unknown_error_code_and_response_body_are_not_exposed(self):
@@ -151,19 +168,68 @@ class AdapterTests(unittest.TestCase):
         self.assertFalse(json.loads(request.data)['stream'])
         self.assertNotIn('response_format', json.loads(request.data))
 
+    def test_truncated_generation_is_not_reported_as_a_complete_answer(self):
+        client = HKGAIClient()
+        reply = io.BytesIO(json.dumps({'choices': [{
+            'finish_reason': 'length', 'message': {'content': 'partial private answer'}
+        }]}).encode())
+        with patch.object(client.opener, 'open', return_value=reply) as call:
+            with self.assertRaisesRegex(ModelError, 'finish_reason=length') as caught:
+                client.complete([])
+        self.assertIn('HKGAI', str(caught.exception))
+        self.assertNotIn('partial private answer', str(caught.exception))
+        self.assertEqual(call.call_count, 1)
+
     def test_timeout_is_bounded_configurable_and_does_not_retry(self):
         self.assertEqual(HKGAIClient().timeout, 45)
         os.environ['HKGAI_TIMEOUT_SECONDS'] = '120'
         client = HKGAIClient()
         with patch.object(client.opener, 'open', side_effect=TimeoutError) as call:
-            with self.assertRaises(ModelError):
+            with self.assertRaises(ModelError) as caught:
                 client.complete([])
             self.assertEqual(call.call_count, 1)
             self.assertEqual(call.call_args.kwargs['timeout'], 120)
+            self.assertIn('120 秒超时', str(caught.exception))
+            self.assertIn('HKGAI_TIMEOUT_SECONDS', str(caught.exception))
         for value in ('0', '-1', '301', 'nan', '1.5', 'wrong'):
             os.environ['HKGAI_TIMEOUT_SECONDS'] = value
             with self.subTest(value=value), self.assertRaises(ModelError):
                 HKGAIClient()
+
+    def test_tls_eof_is_reported_without_details_or_retry(self):
+        client = HKGAIClient()
+        errors = (ssl.SSLEOFError('test-secret'), URLError(ssl.SSLEOFError('test-secret')))
+        for error in errors:
+            with self.subTest(error=type(error).__name__), \
+                    patch.object(client.opener, 'open', side_effect=error) as call:
+                with self.assertRaises(ModelError) as caught:
+                    client.complete([])
+                self.assertIn('TLS', str(caught.exception))
+                self.assertIn('未自动重试', str(caught.exception))
+                self.assertNotIn('test-secret', str(caught.exception))
+                self.assertEqual(call.call_count, 1)
+        with io.BytesIO() as response, \
+                patch.object(response, 'read', side_effect=ssl.SSLEOFError('test-secret')), \
+                patch.object(client.opener, 'open', return_value=response) as call:
+            with self.assertRaises(ModelError) as caught:
+                client.complete([])
+            self.assertIn('TLS', str(caught.exception))
+            self.assertNotIn('test-secret', str(caught.exception))
+            self.assertEqual(call.call_count, 1)
+
+    def test_connection_reset_is_reported_without_sensitive_details_or_retry(self):
+        client = HKGAIClient()
+        errors = (ConnectionResetError('test-secret'),
+              URLError(ConnectionResetError('test-secret')))
+        for error in errors:
+            with self.subTest(error=type(error).__name__), \
+                    patch.object(client.opener, 'open', side_effect=error) as call:
+                with self.assertRaises(ModelError) as caught:
+                    client.complete([])
+                self.assertIn('响应完成前中断', str(caught.exception))
+                self.assertIn('未自动重试', str(caught.exception))
+                self.assertNotIn('test-secret', str(caught.exception))
+                self.assertEqual(call.call_count, 1)
 
     def test_errors_never_expose_response_body_or_key(self):
         client = HKGAIClient()

@@ -15,7 +15,7 @@ from uuid import uuid4
 from multiagent.chat import TaskResult, Turn
 from multiagent.__main__ import main, run_task
 from multiagent.filetools import tool_source
-from multiagent.memory import SQLiteRoleMemory
+from multiagent.memory import SQLiteRoleMemory, _terms
 from multiagent.orchestrator import Orchestrator
 from multiagent.runlog import SQLiteRunLog
 from scripts.verify_memory import GOAL, SIMILAR_GOAL, run_stage
@@ -68,6 +68,42 @@ class LocalExecution:
 
 
 class MemoryTests(unittest.TestCase):
+    def seed_tested_goals(self, goals):
+        now = self.log._now()
+        with self.log._transaction() as connection:
+            connection.executemany(
+                'INSERT INTO task_runs(task_id,parent_task_id,owner,started_at,ended_at,status,kind) '
+                'VALUES(?,?,?,?,?,?,?)',
+                [('seed-tool-%s' % index, 'role-task', 'analyst', now, now,
+                  'succeeded', 'tool') for index in range(len(goals))])
+            connection.executemany(
+                'INSERT INTO role_experiences(owner,source_task_id,goal,kind,lesson) '
+                'VALUES(?,?,?,?,?)',
+                [('analyst', 'seed-tool-%s' % index, goal, 'tested',
+                  'Reuse the verified test procedure.') for index, goal in enumerate(goals)])
+
+    def test_repeated_goal_scoring_is_reused_but_retrieval_remains_fresh_and_private(self):
+        goal = 'check booking conflicts and cancellation input'
+        self.seed_tested_goals([goal] * 64)
+        with patch('multiagent.memory._terms', wraps=_terms) as terms:
+            selected = self.memory.retrieve('analyst', goal)
+        self.assertEqual(terms.call_count, 2)
+        self.assertEqual([item.source_task_id for item in selected], ['seed-tool-63'])
+        self.log.mark_failed('seed-tool-63', 'The previous test evidence was invalidated.')
+        with patch('multiagent.memory._terms', wraps=_terms) as terms:
+            refreshed = self.memory.retrieve('analyst', goal)
+        self.assertEqual(terms.call_count, 2)
+        self.assertEqual([item.source_task_id for item in refreshed], ['seed-tool-62'])
+        self.assertEqual(self.memory.retrieve('reviewer', goal), ())
+
+    def test_scoring_cache_does_not_limit_history_or_replace_ranking(self):
+        goal = 'check booking overlap conflicts and cancellation input'
+        self.seed_tested_goals([goal] + [
+            'check booking unrelated note %s' % index for index in range(200)])
+        selected = self.memory.retrieve('analyst', goal, limit=1)
+        self.assertEqual([item.source_task_id for item in selected], ['seed-tool-0'])
+        self.assertEqual(selected[0].goal, goal)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -117,6 +153,33 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(self.memory.retrieve('analyst', GOAL), ())
         self.assertIsNotNone(self.save(operation='test', status='succeeded'))
         self.assertEqual(self.memory.retrieve('analyst', GOAL)[0].kind, 'tested')
+
+    def test_tool_source_checks_share_one_connection_without_skipping_parent_validation(self):
+        self.record(status='succeeded')
+        with patch.object(self.log, '_connect', wraps=self.log._connect) as connect:
+            self.assertIsNone(self.save(operation='create', status='succeeded'))
+        self.assertEqual(connect.call_count, 1)
+
+        self.log.start('foreign-parent', 'root', 'reviewer')
+        self.log.start('foreign-child', 'foreign-parent', 'analyst')
+        self.log.finish('foreign-child', 'succeeded')
+        self.log.start('root-child', 'root', 'analyst')
+        self.log.finish('root-child', 'succeeded')
+        for source in ('foreign-child', 'root-child'):
+            with self.subTest(source=source), self.assertRaisesRegex(
+                    ValueError, 'must belong to this role execution task'):
+                self.save(source, operation='create', status='succeeded')
+        self.assertEqual(self.memory.retrieve('analyst', GOAL), ())
+
+    def test_source_validation_remains_active_for_nonlearning_successful_operations(self):
+        self.record('foreign', owner='reviewer', status='succeeded')
+        self.record('failed', status='failed')
+        self.log.start('running', 'role-task', 'analyst')
+        for source in ('foreign', 'failed', 'running', 'unknown'):
+            with self.subTest(source=source), self.assertRaisesRegex(
+                    ValueError, 'completed tool task owned by this role'):
+                self.save(source, operation='create', status='succeeded')
+        self.assertEqual(self.memory.retrieve('analyst', GOAL), ())
 
     def test_new_tasks_only_inject_their_own_memories_not_negotiation(self):
         self.record()

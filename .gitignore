@@ -13,3 +13,9 @@ __pycache__/
 # Local run traces and generated acceptance output
 evidence/
 phase2_a_results/
+/test_evidence/
+/test_evidence_*/
+
+# Keep extracted scenario inputs, not the original archive or macOS metadata
+/Mid_Test.zip
+/Mid_Test/__MACOSX/

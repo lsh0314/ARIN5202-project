@@ -16,13 +16,16 @@ class ExecutionSession:
     """One private volume per role; volumes live until close(). No host mounts."""
     def __init__(self, image='python:3.12-slim', timeout=15,
                  run_log: Optional[SQLiteRunLog] = None,
-                 root_task_id: Optional[str] = None):
+                 root_task_id: Optional[str] = None, roles=ROLES):
         if timeout <= 0:
             raise ValueError('timeout must be positive')
         self.image, self.timeout = image, timeout
         self.run_log = run_log
         self.root_task_id = root_task_id
-        self.roles = tuple(r.id for r in ROLES)
+        self.roles = tuple(role if isinstance(role, str) else role.id for role in roles)
+        if (not self.roles or len(set(self.roles)) != len(self.roles)
+                or any(not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}', role) for role in self.roles)):
+            raise ValueError('Role IDs must be unique safe identifiers')
         self.prefix = 'arin-b-' + uuid4().hex
         self.volumes = {}
         self.workspace_dirs = {role: secrets.token_hex(16) for role in self.roles}
@@ -64,12 +67,13 @@ class ExecutionSession:
             raise ValueError('Only active role workspaces can be checkpointed')
         return {'prefix': self.prefix, 'volumes': dict(self.volumes),
                 'workspace_dirs': dict(self.workspace_dirs),
-                'image': self.image, 'timeout': self.timeout}
+                'image': self.image, 'timeout': self.timeout, 'roles': list(self.roles)}
 
     @classmethod
     def _from_checkpoint(cls, snapshot, run_log, root_task_id):
+        roles = snapshot.get('roles', tuple(role.id for role in ROLES))
         session = cls(image=snapshot['image'], timeout=snapshot['timeout'],
-                      run_log=run_log, root_task_id=root_task_id)
+                      run_log=run_log, root_task_id=root_task_id, roles=roles)
         prefix = snapshot['prefix']
         if (not re.fullmatch(r'arin-b-[0-9a-f]{32}', prefix) or
                 snapshot['volumes'] != {role: prefix + '-' + role for role in session.roles}):

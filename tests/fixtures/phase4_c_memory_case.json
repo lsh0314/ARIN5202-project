@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "new_input_comparison",
+      "goal": "检查输入文件并计算数据合计与平均：4、5、6。先读取 input.txt，再创建它和 calc.py；脚本读取输入并输出 total、average 的 JSON。执行断言测试并运行 calc.py，交付测试和运行证据，回答包含 total=15; average=5。",
+      "expected_answer_contains": ["total=15; average=5"],
+      "verification_policy": {
+        "version": 1,
+        "scope": "root",
+        "rules": [
+          {"id": "total", "kind": "numeric_equals", "field": "total", "expected": 15, "path": "calc.py"},
+          {"id": "average", "kind": "numeric_equals", "field": "average", "expected": 5, "path": "calc.py"},
+          {"id": "tested", "kind": "tool_evidence", "operation": "test", "same_task_as": "run"}
+        ]
+      }
+    }
+  ]
+}

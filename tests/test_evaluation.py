@@ -347,6 +347,7 @@ class EvaluationTests(unittest.TestCase):
                 redirect_stdout(io.StringIO()):
             self.assertEqual(rescore_file(source, target), 0)
         rescored = json.loads(target.read_text(encoding='utf-8'))
+        self.assertNotIn('evidence_complete', rescored)
         self.assertTrue(rescored['cases'][0]['succeeded'])
         self.assertTrue(rescored['cases'][0]['duration_final'])
         self.assertGreaterEqual(rescored['cases'][0]['duration_seconds'], 120)

@@ -240,6 +240,47 @@ class ProtocolRecoveryTests(unittest.TestCase):
                 lead, = self.log.children(turn.task_id)
                 self.assertEqual(self.log.children(lead.task_id), ())
 
+    def test_script_payload_feedback_repairs_arguments_and_extra_fields_together(self):
+        source = 'assert 2 + 2 == 4\nprint("SELFTEST_OK")\n'
+        for operation in ('run', 'test'):
+            for extra in ({}, {'content_note': None}):
+                with self.subTest(operation=operation, extra=extra):
+                    bad = dict(tool(operation, 'selftest.py', source), **extra)
+
+                    def write_script(context):
+                        feedback = client.requests[-1][-1]['content']
+                        self.assertIn('run/test 的 content 必须为 null', feedback)
+                        self.assertIn('create/update', feedback)
+                        self.assertIn('写入成功后', feedback)
+                        self.assertEqual(context['history'], [])
+                        self.assertEqual(self.log.children(context['task_id']), ())
+                        return tool('create', 'selftest.py', source)
+
+                    def finish(context):
+                        self.assertEqual(
+                            [item['action']['operation'] for item in context['history']],
+                            ['create', operation])
+                        self.assertIn('SELFTEST_OK', context['history'][-1]['output'])
+                        return dict(action='finish', text='Script executed.',
+                                    evidence_ids=[context['history'][-1]['result_id']])
+
+                    client = ScriptedClient(negotiation() + [
+                        ACCEPT, bad, write_script, tool(operation, 'selftest.py'), finish])
+                    runner = Orchestrator(client, self.log, LocalExecution)
+                    self.assertEqual(runner.run('Write and execute a script.').status, 'succeeded')
+                    self.assertEqual(sum(e['kind'] == 'invalid_response' for e in runner.events), 1)
+
+    def test_script_payload_hint_does_not_execute_invalid_replies_or_extend_budget(self):
+        bad = dict(tool('test', 'selftest.py', 'assert True\n'), content_note=None)
+        turn, runner, client = self.run_actions(negotiation() + [ACCEPT, bad, bad])
+        self.assertEqual(turn.status, 'failed')
+        self.assertEqual(runner.steps, 7)
+        self.assertEqual(len(client.requests), 7)
+        self.assertEqual(FakeExecution.instances[-1].calls, [])
+        lead, = self.log.children(turn.task_id)
+        self.assertEqual(self.log.children(lead.task_id), ())
+        self.assertIn('run/test 的 content 必须为 null', client.requests[-1][-1]['content'])
+
     def test_final_missing_delivered_run_can_be_corrected_without_reexecution(self):
         child_finish = lambda c: dict(action='finish', text='真实运行结果',
                                      evidence_ids=[c['history'][-1]['result_id']])

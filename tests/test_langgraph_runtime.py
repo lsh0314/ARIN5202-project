@@ -2,11 +2,15 @@
 import json
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
+from random import Random
 from unittest.mock import patch
 
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
+from multiagent.graph_runtime import _CheckpointSerializer
 from multiagent.human import HumanStateError, canonical, digest
 from multiagent.human_orchestrator import HumanOrchestrator
 from multiagent.orchestrator import Orchestrator
@@ -16,6 +20,81 @@ from test_orchestrator import ACCEPT, FINISH, ScriptedClient, negotiation
 
 
 class GraphRuntimeTests(unittest.TestCase):
+    def test_checkpoint_compression_is_lossless_and_reads_previous_serialization(self):
+        serializer = _CheckpointSerializer()
+        legacy = JsonPlusSerializer()
+        state = {'source': 'print("complete source")\n' * 600,
+                 'history': [{'output': 'complete tool output', 'evidence_id': 'tool-1'}]}
+        compressed = serializer.dumps_typed(state)
+        original = legacy.dumps_typed(state)
+        self.assertLess(len(compressed[1]), len(original[1]) * 0.1)
+        self.assertEqual(serializer.loads_typed(compressed), state)
+        self.assertEqual(serializer.loads_typed(original), state)
+        small = {'value': 1}
+        self.assertEqual(serializer.dumps_typed(small), legacy.dumps_typed(small))
+        noise = Random(7).randbytes(8192)
+        self.assertEqual(serializer.dumps_typed(noise), legacy.dumps_typed(noise))
+        with self.assertRaises(zlib.error):
+            serializer.loads_typed(('zlib:msgpack', b'corrupt-checkpoint'))
+
+    def test_compressed_native_checkpoint_restores_full_context_after_pause(self):
+        content = 'complete fixture source\n' * 600
+        _, _, row = self.pause([
+            {'action': 'tool', 'operation': 'create', 'path': 'kept.txt', 'content': content},
+            {'action': 'clarify', 'question': 'Continue the fixture?'}])
+        with self.log._transaction() as connection:
+            compressed_rows = connection.execute(
+                "SELECT COUNT(*) FROM checkpoints WHERE type LIKE 'zlib:%'").fetchone()[0]
+        self.assertGreater(compressed_rows, 0)
+
+        def finish(context):
+            self.assertEqual(context['history'][0]['action']['content'], content)
+            self.assertEqual(context['human_answers'][-1]['answer'], 'Continue.')
+            return FINISH
+
+        resumed = self.runner([finish])
+        self.assertEqual(resumed.resume(row['request_id'], 'answer', 'Continue.').status,
+                         'succeeded')
+        self.assertEqual(len(resumed.execution.calls), 1)
+
+    def test_previous_uncompressed_native_wait_can_resume_with_new_serializer(self):
+        content = 'original checkpoint source\n' * 600
+        with patch('multiagent.graph_runtime._CheckpointSerializer',
+                   return_value=JsonPlusSerializer()):
+            _, _, row = self.pause([
+                {'action': 'tool', 'operation': 'create', 'path': 'legacy.txt',
+                 'content': content},
+                {'action': 'clarify', 'question': 'Continue the original fixture?'}])
+        with self.log._transaction() as connection:
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM checkpoints WHERE type LIKE 'zlib:%'").fetchone()[0], 0)
+
+        def finish(context):
+            self.assertEqual(context['history'][0]['action']['content'], content)
+            return FINISH
+
+        self.assertEqual(self.runner([finish]).resume(
+            row['request_id'], 'answer', 'Continue.').status, 'succeeded')
+
+    def test_corrupt_compressed_checkpoint_is_rejected_before_claim_or_execution(self):
+        _, _, row = self.pause([
+            {'action': 'tool', 'operation': 'create', 'path': 'kept.txt',
+             'content': 'complete source\n' * 600},
+            {'action': 'clarify', 'question': 'Continue the fixture?'}])
+        config = json.loads(row['checkpoint'])['graph_config']['configurable']
+        with self.log._transaction() as connection:
+            connection.execute(
+                'UPDATE checkpoints SET type=?, checkpoint=? '
+                'WHERE thread_id=? AND checkpoint_id=?',
+                ('zlib:msgpack', b'corrupt-checkpoint', config['thread_id'],
+                 config['checkpoint_id']))
+        resumed = self.runner([])
+        with patch.object(DurableExecution, 'restore') as restore:
+            with self.assertRaises(zlib.error):
+                resumed.resume(row['request_id'], 'answer', 'Continue.')
+            restore.assert_not_called()
+        self.assertEqual(resumed.store.get(row['request_id'])['status'], 'waiting')
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
