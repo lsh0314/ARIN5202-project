@@ -132,7 +132,7 @@ class TaskBoundaryRecoveryTests(unittest.TestCase):
         self.assertEqual(manifest['model_calls_total'], count + len(client.requests) + 1)
         self.assertEqual(manifest['request_metrics'][:count], self.original_manifest['request_metrics'])
         self.assertTrue(BoundaryFactory.instances[-1].closed)
-        self.assertEqual(json.loads((self.output / 'continuation.json').read_text())['status'], 'consumed')
+        self.assertEqual(json.loads((self.output / 'continuation.json').read_text(encoding='utf-8'))['status'], 'consumed')
         empty = BoundaryClient([])
         with patch('scripts.run_mid_test._create_client', return_value=empty):
             with self.assertRaisesRegex(ValueError, 'consumed'):
@@ -193,7 +193,7 @@ class TaskBoundaryRecoveryTests(unittest.TestCase):
         validate.assert_not_called()
         self.assertEqual((self.output / 'results.json').read_bytes(), self.original_records)
         self.assertEqual(trace.read_bytes(), before_trace)
-        self.assertEqual(json.loads((self.output / 'continuation.json').read_text())['status'], 'discarded')
+        self.assertEqual(json.loads((self.output / 'continuation.json').read_text(encoding='utf-8'))['status'], 'discarded')
         self.assertTrue(next(iter(BoundaryFactory.sessions.values())).closed)
 
 
