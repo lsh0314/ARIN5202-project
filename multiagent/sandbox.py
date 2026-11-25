@@ -245,7 +245,7 @@ def main(argv=None):
         run_log = SQLiteRunLog()
         run_log.start(root, None, 'orchestrator', kind='root')
     except (OSError, sqlite3.Error) as exc:
-        print('任务存储初始化失败：%s。任务未启动。' % exc, file=sys.stderr)
+        print('Task storage initialization failed: %s. Task did not start.' % exc, file=sys.stderr)
         return 1
     turn = None
     try:
@@ -260,12 +260,12 @@ def main(argv=None):
         record = run_log.get(root)
         if record is not None and record.status in ('running', 'succeeded'):
             run_log.mark_failed(root, '%s: %s' % (type(exc).__name__, exc))
-        detail = '用户中断任务。' if isinstance(exc, KeyboardInterrupt) else str(exc)
+        detail = 'The user interrupted the task.' if isinstance(exc, KeyboardInterrupt) else str(exc)
         print(detail, file=sys.stderr)
         if turn is not None:
             display(replace(turn, status='failed'))
         else:
-            print('任务 %s | failed' % root)
+            print('Task %s | failed' % root)
         return 130 if isinstance(exc, KeyboardInterrupt) else 1
     return 0 if turn.status == 'succeeded' else 1
 

@@ -180,37 +180,37 @@ class SQLiteRunLog:
 
 
 def _display(record):
-    duration = ('进行中' if record.duration_seconds is None else
-                '%.3f 秒' % record.duration_seconds)
-    print('任务编号: %s' % record.task_id)
-    print('任务类型: %s' % record.kind)
-    print('负责人: %s' % record.owner)
-    print('父任务编号: %s' % (record.parent_task_id or '-'))
-    print('开始时间: %s' % record.started_at)
-    print('结束时间: %s' % (record.ended_at or '-'))
-    print('耗时: %s' % duration)
-    print('状态: %s' % record.status)
+    duration = ('in progress' if record.duration_seconds is None else
+                '%.3f seconds' % record.duration_seconds)
+    print('Task ID: %s' % record.task_id)
+    print('Task type: %s' % record.kind)
+    print('Owner: %s' % record.owner)
+    print('Parent task ID: %s' % (record.parent_task_id or '-'))
+    print('Started: %s' % record.started_at)
+    print('Ended: %s' % (record.ended_at or '-'))
+    print('Duration: %s' % duration)
+    print('Status: %s' % record.status)
     if record.error:
-        print('错误: %s' % record.error)
+        print('Error: %s' % record.error)
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='按任务编号查询持久运行记录')
-    parser.add_argument('task_id', help='根任务或子任务编号')
+    parser = argparse.ArgumentParser(description='Look up a saved run by task ID')
+    parser.add_argument('task_id', help='Root task or subtask ID')
     args = parser.parse_args(argv)
     run_log = SQLiteRunLog()
     record = run_log.get(args.task_id)
     if record is None:
-        parser.exit(1, '未找到任务编号: %s\n' % args.task_id)
+        parser.exit(1, 'Task ID not found: %s\n' % args.task_id)
     _display(record)
     pending = [(child, 1) for child in reversed(run_log.children(record.task_id))]
     visited = {record.task_id}
     while pending:
         child, depth = pending.pop()
         if child.task_id in visited:
-            parser.exit(1, '任务记录存在循环父子关系: %s\n' % child.task_id)
+            parser.exit(1, 'Cycle in task hierarchy: %s\n' % child.task_id)
         visited.add(child.task_id)
-        print('\n子任务（层级 %s）' % depth)
+        print('\nSubtask (depth %s)' % depth)
         _display(child)
         pending.extend((item, depth + 1)
                        for item in reversed(run_log.children(child.task_id)))

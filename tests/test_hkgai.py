@@ -74,9 +74,9 @@ class AdapterTests(unittest.TestCase):
     def test_sanitized_gateway_codes_distinguish_auth_model_and_outage(self):
         client = HKGAIClient()
         cases = (
-            (401, 'invalid_api_key', '凭据被拒'),
-            (404, 'model_not_found', '模型 ID 不在'),
-            (500, 'do_request_failed', '暂时不可用'),
+            (401, 'invalid_api_key', 'Credentials rejected'),
+            (404, 'model_not_found', 'model ID is unavailable'),
+            (500, 'do_request_failed', 'temporarily unavailable'),
         )
         for status, code, advice in cases:
             error = HTTPError(client.url, status, 'failed', {},
@@ -130,7 +130,7 @@ class AdapterTests(unittest.TestCase):
                     patch.object(Path, 'read_text', side_effect=error):
                 with self.assertRaises(ModelError) as caught:
                     load_env()
-                self.assertIn('配置', str(caught.exception))
+                self.assertIn('configuration', str(caught.exception))
                 self.assertNotIn('sensitive', str(caught.exception))
 
 

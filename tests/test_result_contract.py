@@ -22,6 +22,14 @@ class NumericContractTests(unittest.TestCase):
         self.assertEqual(render_report(validate_report(report, evidence, ['run'], goal)),
                          'cost=20; discount=0; the claim cost=20 is correct')
 
+    def test_english_task_defaults_to_english_numeric_delivery(self):
+        data, evidence, _, validate, render = self.report()
+        for metric in data['metrics']:
+            metric['unit'] = 'people'
+        result = validate(data, evidence, ['run-1'], 'Check the claim of 80 people.')
+        self.assertIn('the claim total=80 people is wrong', render(result))
+        self.assertTrue(render(result).isascii())
+
     def test_presentation_does_not_supply_values_or_verdicts(self):
         data, evidence, goal, validate, render = self.report()
         data['presentation'] = {'language': 'en', 'layout': 'lines', 'show_units': True}
@@ -79,7 +87,7 @@ class NumericContractTests(unittest.TestCase):
 
     def test_arbitrary_metric_names_units_and_fractional_values(self):
         from multiagent.results import validate_report, render_report
-        report={'version':'numeric-v1',
+        report={'version':'numeric-v1', 'presentation':{'language':'zh'},
                 'metrics':[dict(name='cost',field='amount',evidence_id='actual',unit='元')],
                 'comparisons':[dict(metric='cost',claimed=10,source_quote='预算10元')]}
         evidence={'actual':dict(owner='analyst',operation='run',stdout='{"amount":12.5}')}

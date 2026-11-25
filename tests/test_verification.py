@@ -38,7 +38,7 @@ class VerificationTests(unittest.TestCase):
         turn,runner,_,_=self.run_case([FINISH],policy=None)
         self.assertEqual(turn.status,'succeeded')
         self.assertEqual([e['status'] for e in runner.events if e['kind']=='verification'],['unverified'])
-        self.assertIn('未独立验证',turn.results[0].content)
+        self.assertIn('not independently verified',turn.results[0].content)
 
     def test_model_cannot_replace_trusted_rules(self):
         bad=dict(FINISH,verification_policy={'rules':[]})

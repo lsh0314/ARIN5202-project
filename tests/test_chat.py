@@ -35,14 +35,27 @@ class RoutingTests(unittest.TestCase):
         for i in (2, 3):
             self.assertIn('GROUP_PUBLIC_19', str(client.calls[i]))
 
+    def test_chat_passes_language_policy_and_original_user_text(self):
+        for persistent in (False, True):
+            client = RecordingClient()
+            session = ChatSession(client, persistent=persistent)
+            for message in ('Summarize the findings.', '请用中文总结。'):
+                session.send(message)
+                for request in client.calls[-2:]:
+                    system = request[0]['content']
+                    self.assertIn("match the language of the user's task", system)
+                    self.assertIn('Default to English', system)
+                    self.assertNotRegex(system, r'[\u3400-\u9fff]')
+                    self.assertEqual(request[-1]['content'], message)
+
     def test_group_transcript_shared_next_turn_with_attribution(self):
         client = RecordingClient()
         session = ChatSession(client)
         first = session.send('第一轮')
         second = session.send('第二轮')
         for request in client.calls[2:]:
-            self.assertIn('[群聊角色 analyst 的回复]', str(request))
-            self.assertIn('[群聊角色 reviewer 的回复]', str(request))
+            self.assertIn('[Group reply from analyst]', str(request))
+            self.assertIn('[Group reply from reviewer]', str(request))
             self.assertIn('测试回答 1', str(request))
             self.assertIn('测试回答 2', str(request))
         self.assertEqual(client.calls[0][1:], client.calls[1][1:])

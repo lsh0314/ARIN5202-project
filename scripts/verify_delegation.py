@@ -167,8 +167,8 @@ def read_trace(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check-traces', nargs=2, metavar=('DATA_MD', 'TEXT_MD'),
-                        help='仅复核已有轨迹，不调用模型或 Docker')
-    parser.add_argument('--output', type=Path, default=Path('evidence/phase2_a'), help='真实复验的 Markdown 输出目录')
+                        help='Review existing traces without calling the model or Docker')
+    parser.add_argument('--output', type=Path, default=Path('evidence/phase2_a'), help='Directory for Markdown output from a live check')
     args = parser.parse_args()
     if args.check_traces:
         print(validate(*(read_trace(p) for p in args.check_traces)))
@@ -193,7 +193,7 @@ def main():
                         visit(child.task_id)
                 visit(turn.task_id)
                 (args.output / (name + '_runs.md')).write_text(
-                    '# 运行记录\n\n```json\n' + json.dumps(records, ensure_ascii=False, indent=2) + '\n```\n', encoding='utf-8')
+                    '# Run records\n\n```json\n' + json.dumps(records, ensure_ascii=False, indent=2) + '\n```\n', encoding='utf-8')
                 require(turn.status == 'succeeded', turn.results[0].content)
                 traces.append(runner.events)
             print(validate(*traces))

@@ -248,8 +248,8 @@ class MemoryTests(unittest.TestCase):
                     self.assertEqual(run_task(object(), GOAL), 1)
                     self.assertEqual(main([]), 0)
                 self.assertIn(str(failure), err.getvalue())
-                self.assertIn('存储', err.getvalue())
-                self.assertEqual(out.getvalue().count('命令：'), 2)
+                self.assertIn('storage', err.getvalue())
+                self.assertEqual(out.getvalue().count('Commands:'), 2)
 
     def test_cli_handles_memory_initialization_and_root_start_failure(self):
         for phase in ('initialize', 'start'):

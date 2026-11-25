@@ -76,4 +76,4 @@ with FileLock(sys.argv[1], timeout=2):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('--approve', result.stdout)
         self.assertIn('--answer', result.stdout)
-        self.assertIn('人工', result.stdout)
+        self.assertIn('human', result.stdout)

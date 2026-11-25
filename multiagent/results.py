@@ -34,7 +34,7 @@ class Comparison(StrictModel):
 
 class Presentation(StrictModel):
     """Display choices only: no model-authored values, verdicts or prose."""
-    language: Literal['zh', 'en'] = 'zh'
+    language: Literal['zh', 'en'] = 'en'
     layout: Literal['lines', 'compact'] = 'lines'
     show_units: bool = True
 

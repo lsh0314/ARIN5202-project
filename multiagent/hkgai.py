@@ -24,9 +24,9 @@ def load_env(path=Path('.env')):
             return
         text = path.read_text(encoding='utf-8-sig')
     except UnicodeError:
-        raise ModelError('本机配置文件编码无效，请保存为 UTF-8 后重试。') from None
+        raise ModelError('Invalid configuration file encoding. Save the file as UTF-8 and retry.') from None
     except OSError:
-        raise ModelError('本机配置文件读取失败，请检查文件路径及读取权限。') from None
+        raise ModelError('Could not read the configuration file. Check its path and read permissions.') from None
     for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith('#') or '=' not in line:
@@ -46,26 +46,26 @@ class HKGAIClient:
         try:
             self.timeout = int(os.environ.get('HKGAI_TIMEOUT_SECONDS', '45'))
         except ValueError:
-            raise ModelError('HKGAI_TIMEOUT_SECONDS 必须是 1 到 300 的整数秒。') from None
+            raise ModelError('HKGAI_TIMEOUT_SECONDS must be an integer between 1 and 300 seconds.') from None
         if not 1 <= self.timeout <= 300:
-            raise ModelError('HKGAI_TIMEOUT_SECONDS 必须是 1 到 300 的整数秒。')
+            raise ModelError('HKGAI_TIMEOUT_SECONDS must be an integer between 1 and 300 seconds.')
         self.model = os.environ.get('HKGAI_MODEL', 't2_hkgai-v3_fp8_1m_e7')
         base = os.environ.get('HKGAI_BASE_URL', 'https://api1.hkgai.net').rstrip('/')
         parsed = urlparse(base)
         try:
             port = parsed.port
         except ValueError:
-            raise ModelError('课程 API 地址的端口无效。') from None
+            raise ModelError('Invalid port in the course API URL.') from None
         if (parsed.scheme != 'https' or parsed.hostname != 'api1.hkgai.net'
                 or port not in (None, 443) or parsed.username or parsed.password
                 or parsed.query or parsed.fragment):
-            raise ModelError('本阶段仅允许老师指定的 HTTPS 地址 api1.hkgai.net。')
+            raise ModelError("The course API must use the instructor's HTTPS endpoint at api1.hkgai.net.")
         path = os.environ.get('HKGAI_CHAT_PATH', '/v1/chat/completions')
         if not path.startswith('/') or path.startswith('//') or '?' in path or '#' in path:
-            raise ModelError('HKGAI_CHAT_PATH 必须是以 / 开头的接口路径。')
+            raise ModelError('HKGAI_CHAT_PATH must be an endpoint path starting with /.')
         self.url = base + path
         if not self.key:
-            raise ModelError('缺少 HKGAI_API_KEY，请配置环境变量或本机 .env。')
+            raise ModelError('HKGAI_API_KEY is missing. Set the environment variable or configure it in the local .env file.')
         self.opener = build_opener(NoRedirect())
 
     def extract_task_requirements(self, goal):
@@ -104,26 +104,26 @@ class HKGAIClient:
             code = self._safe_error_code(exc)
             detail = ' (%s)' % code if code else ''
             if exc.code in (401, 403):
-                advice = '凭据被拒；核对密钥是否有效，以及地址和密钥是否配套。'
+                advice = 'Credentials rejected. Check that the API key is valid for this endpoint.'
             elif code == 'model_not_found':
-                advice = '此模型 ID 不在当前网关可用目录中。'
+                advice = 'This model ID is unavailable on the current gateway.'
             elif code == 'do_request_failed':
-                advice = '模型服务暂时不可用；稍后重试或联系服务方。'
+                advice = 'The model service is temporarily unavailable. Retry later or contact the provider.'
             elif exc.code == 404:
-                advice = '接口或模型未找到；核对请求路径及当前可用模型 ID。'
+                advice = 'Endpoint or model not found. Check the request path and available model IDs.'
             elif exc.code == 429:
-                advice = '请求受限或额度不足；检查服务方限流信息。'
+                advice = "The request was rate-limited or the quota was exhausted. Check the provider's limits."
             else:
-                advice = '请核对接口、授权或服务状态。'
+                advice = 'Check the endpoint, authorization, and service status.'
             error_type = TransientModelError if exc.code in (502, 503, 504) else ModelError
-            raise error_type('HKGAI HTTP %s%s；%s' % (exc.code, detail, advice)) from None
+            raise error_type('HKGAI HTTP %s%s: %s' % (exc.code, detail, advice)) from None
         except (OSError, HTTPException) as exc:
             reason = exc.reason if isinstance(exc, URLError) else exc
             error_type = (ModelError if isinstance(reason, ssl.SSLError)
                           else TransientModelError)
-            raise error_type('HKGAI 网络连接失败、超时或响应传输中断。') from None
+            raise error_type('HKGAI connection failed, timed out, or was interrupted while receiving the response.') from None
         except (ValueError, KeyError, IndexError, TypeError):
-            raise ModelError('HKGAI 响应格式异常或回答为空。') from None
+            raise ModelError('HKGAI returned an invalid response or an empty answer.') from None
 
     @staticmethod
     def _safe_error_code(error):

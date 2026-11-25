@@ -120,7 +120,7 @@ class RetrievalProtocolTests(unittest.TestCase):
             validator=lambda v:runner.validate_action(v,'analyst',0,(),{}))
         self.assertEqual(result,good)
         correction=client.complete.call_args.args[0][-1]['content']
-        self.assertIn('run/test 只能执行已有 .py',correction)
+        self.assertIn('run/test can only execute existing .py',correction)
         self.assertIn('"operation":"search"',correction)
         self.assertEqual(runner.steps,2)
         self.assertFalse(any(e['kind']=='tool' for e in runner.events))

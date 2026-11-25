@@ -43,11 +43,11 @@ class ProtocolRecoveryTests(unittest.TestCase):
                 self.assertEqual(turn.status, 'succeeded')
                 self.assertEqual(len([e for e in runner.events if e['kind'] == 'accepted']), 1)
                 feedback = client.requests[5][-1]['content']
-                self.assertIn('仅允许：accept, reason', feedback)
-                self.assertIn('多余：', feedback)
-                self.assertIn('当前仅为接单确认阶段', feedback)
+                self.assertIn('Allowed: accept, reason', feedback)
+                self.assertIn('Extra:', feedback)
+                self.assertIn('This is the acceptance stage', feedback)
                 self.assertIn('"accept":true', feedback)
-                self.assertIn('reason 必须是字符串', feedback)
+                self.assertIn('reason must be a string', feedback)
 
     def test_two_invalid_acceptances_fail_without_tools_or_delegation(self):
         turn, runner, _ = self.run_actions(negotiation() + [dict(ACCEPT, memory_refs=[2]),
@@ -141,7 +141,7 @@ class ProtocolRecoveryTests(unittest.TestCase):
         self.assertEqual(turn.status, 'succeeded')
         self.assertEqual(runner.steps, 7)
         self.assertIn('analyst', client.requests[1][-1]['content'])
-        self.assertIn('未知角色', client.requests[1][-1]['content'])
+        self.assertIn('Unknown role', client.requests[1][-1]['content'])
 
     def test_extra_delegate_content_corrected_before_child_creation(self):
         good = dict(action='delegate', to='reviewer', goal='独立复核')
@@ -163,7 +163,7 @@ class ProtocolRecoveryTests(unittest.TestCase):
                     test.assertEqual(schema['required'], ['action', 'to', 'goal'])
                     test.assertFalse(schema['additionalProperties'])
                     test.assertEqual(schema['properties']['action']['enum'], ['delegate'])
-                    test.assertIn('即使值为 null 也禁止', messages[-1]['content'])
+                    test.assertIn('even if its value is null', messages[-1]['content'])
                     context = json.loads(messages[1]['content'])
                     test.assertEqual(test.log.children(context['task_id']), ())
                     test.assertEqual(FakeExecution.instances[-1].calls, [])

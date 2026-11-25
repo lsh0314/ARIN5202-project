@@ -106,6 +106,7 @@ class NumericJointClient(JointClient):
                      for key,e in delivery['evidence'].items() if e['operation']=='test']
             return json.dumps(dict(action='finish', evidence_ids=[source, *tests], report={
                 'version':'numeric-v1',
+                'presentation': {'language': 'zh'},
                 'metrics':[dict(name=name, field=name, evidence_id=source, unit='人')
                            for name in ('total','average')],
                 'comparisons':[dict(metric='total', claimed=48, source_quote='有人声称合计48人')]}))
@@ -500,11 +501,11 @@ def verify_live(log):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--live', action='store_true', help='调用 HKGAI 自主执行；消耗课程额度')
+    parser.add_argument('--live', action='store_true', help='Run with HKGAI using course API quota')
     parser.add_argument('--stage', type=int, choices=(1, 2, 3))
     parser.add_argument('--db', type=Path)
     parser.add_argument('--output', type=Path, default=Path('evidence') / 'phase2_joint',
-                        help='真实模型验收的数据库与轨迹目录；失败证据也保留')
+                        help='Directory for the live database and traces, including failed runs')
     args = parser.parse_args()
     if args.stage is not None:
         if not args.live or args.db is None:

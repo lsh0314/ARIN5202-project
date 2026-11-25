@@ -48,4 +48,4 @@ class WindowsRegressions(unittest.TestCase):
                                  '-s', 'tests', '-p', 'test_reaudit.py'],
                                 env=env, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
-        self.assertIn('协作轨迹', result.stdout.decode('utf-8'))
+        self.assertRegex(result.stdout.decode('utf-8'), r'Collaboration trace: .*轨迹-')

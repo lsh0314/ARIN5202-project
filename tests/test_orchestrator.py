@@ -55,6 +55,20 @@ FINISH = {'action': 'finish', 'text': '完成文本比较', 'evidence_ids': []}
 
 
 class OrchestratorTests(unittest.TestCase):
+    def test_default_roles_receive_english_prompts_throughout_a_task(self):
+        client = ScriptedClient([{'lead': 'analyst', 'plan': 'Review the source.'}] * 2
+                                + [{'lead': 'analyst', 'reason': 'Text analysis.'}] * 2
+                                + [{'accept': True, 'reason': 'The text is available.'},
+                                   {'action': 'finish', 'text': 'The door is open.', 'evidence_ids': []}])
+        turn = Orchestrator(client, self.log, FakeExecution).run('Summarize: The door is open.')
+        self.assertEqual(turn.status, 'succeeded')
+        for request in client.requests:
+            self.assertIn("match the language of the user's task", request[0]['content'])
+            self.assertIn('Default to English', request[0]['content'])
+            for message in request:
+                self.assertNotRegex(message['content'], r'[\u3400-\u9fff]')
+        self.assertNotRegex(turn.results[0].content, r'[\u3400-\u9fff]')
+
     def test_file_edits_preserve_empty_whitespace_and_boundary_content(self):
         for operation in ('create', 'update'):
             for content in ('', ' \n\t', 'x' * 24000):

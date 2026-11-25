@@ -48,8 +48,8 @@ class RunLogTests(unittest.TestCase):
                         else:
                             code = sandbox_main(['--script', 'fixture.py'])
                     self.assertEqual(code, 1)
-                    self.assertIn('任务存储初始化失败', err.getvalue())
-                    self.assertIn('任务未启动', err.getvalue())
+                    self.assertIn('Task storage initialization failed', err.getvalue())
+                    self.assertIn('Task did not start', err.getvalue())
                     execution.assert_not_called()
                     storage.return_value.finish.assert_not_called()
                     storage.return_value.get.assert_not_called()
@@ -90,11 +90,11 @@ class RunLogTests(unittest.TestCase):
                         redirect_stdout(io.StringIO()) as output:
                     self.assertEqual(runlog_main([selected]), 0)
                 ids = [line.split(': ', 1)[1] for line in output.getvalue().splitlines()
-                       if line.startswith('任务编号: ')]
+                       if line.startswith('Task ID: ')]
                 self.assertEqual(ids, list(expected))
                 self.assertNotIn('unrelated', output.getvalue())
                 if selected == 'root':
-                    self.assertIn('层级 3', output.getvalue())
+                    self.assertIn('depth 3', output.getvalue())
 
 
     def test_sandbox_cli_interrupt_marks_tasks_failed_and_cleans_resources(self):
@@ -174,8 +174,8 @@ class RunLogTests(unittest.TestCase):
             self.assertEqual(result, 0)
             self.assertEqual(inputs, [source, source])
             output = stdout.getvalue()
-            task_id = output.split('任务 ', 1)[1].split(' |', 1)[0]
-            self.assertEqual(output.count('任务 %s | group | succeeded' % task_id), 2)
+            task_id = output.split('Task ', 1)[1].split(' |', 1)[0]
+            self.assertEqual(output.count('Task %s | group | succeeded' % task_id), 2)
             self.assertEqual(log.get(task_id).status, 'succeeded')
             children = log.children(task_id)
             self.assertEqual({child.owner for child in children}, {'analyst', 'reviewer'})
@@ -405,7 +405,7 @@ class RunLogTests(unittest.TestCase):
             with patch('multiagent.runlog.SQLiteRunLog', return_value=reopened_log):
                 with redirect_stdout(output):
                     self.assertEqual(runlog_main(['five-seconds']), 0)
-            self.assertIn('耗时: 5.000 秒', output.getvalue())
+            self.assertIn('Duration: 5.000 seconds', output.getvalue())
 
 
 if __name__ == '__main__':

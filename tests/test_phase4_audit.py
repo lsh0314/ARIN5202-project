@@ -48,16 +48,19 @@ class Phase4AuditRegression(unittest.TestCase):
             shutil.rmtree(cls.seed)
 
     def run(self, result=None):
-        result = result if result is not None else self.defaultTestResult()
-        before = len(result.errors) + len(result.failures)
         try:
             return super().run(result)
         except BaseException:
             type(self).unexpected_failure = True
             raise
-        finally:
-            if len(result.errors) + len(result.failures) > before:
-                type(self).unexpected_failure = True
+
+    def doCleanups(self):
+        # unittest includes test, subtest and cleanup failures in this outcome,
+        # including when pytest supplies the result object.
+        succeeded = super().doCleanups()
+        if not succeeded:
+            type(self).unexpected_failure = True
+        return succeeded
 
     def copied(self, directory, decision='approve'):
         target = directory / decision

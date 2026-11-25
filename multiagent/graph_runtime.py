@@ -300,15 +300,15 @@ class GraphRuntimeMixin:
             if 'report' in value:
                 validate_report(value['report'], frame['evidence'], value['evidence_ids'], self._report_input(frame), contract, frame['role'])
         if kind == 'finish' and frame['unresolved_rejections']:
-            raise ProtocolError('仍有未恢复的拒单。修订后重新委派取得成功交付，或用 fail 结束。')
+            raise ProtocolError('A delegated assignment is still unresolved. Revise and delegate it again to obtain a delivery, or end with fail.')
         if kind == 'finish' and frame['recipient'] == 'human':
             runs = {key for key, e in frame['evidence'].items() if e['owner'] != frame['role'] and e['operation'] == 'run'}
             if runs and not runs.intersection(value['evidence_ids']):
-                raise ProtocolError('最终 evidence_ids 必须引用子角色交付的真实 run 结果。')
+                raise ProtocolError('Final evidence_ids must cite the actual run result delivered by the child.')
         if kind == 'tool' and value['operation'] in ('create', 'read'):
             key = canonical([value['operation'], value['path'], tool_content(value), frame['revision']])
             if key in frame['observed']:
-                raise ProtocolError('文件状态未改变，不重复执行；请使用已有结果或修改后继续。')
+                raise ProtocolError('The file state has not changed. Use the existing result or modify the file before retrying.')
 
     def _graph_tool(self):
         self._tool(self.state['frames'][-1], self.state['action'])
@@ -335,13 +335,13 @@ class GraphRuntimeMixin:
         self.log.finish(frame['task_id'], 'failed', reason)
         self.remember(frame['role'], frame['goal'], frame['task_id'], rejection=reason)
         if len(self.state['frames']) == 1:
-            raise TaskRejected('角色拒绝接单：' + reason)
+            raise TaskRejected('Role declined the assignment: ' + reason)
         self.state['frames'].pop()
         parent = self.state['frames'][-1]
         parent['unresolved_rejections'].append(frame['task_id'])
         parent['context']['history'].append({'rejected_task': frame['task_id'], 'recipient': frame['role'],
             'goal': frame['goal'], 'status': 'rejected',
-            'notice': '子角色未接单。检查已发送目标与授权输入，在剩余预算内修订后重新委派；不提供私有诊断。'})
+            'notice': 'The child declined the assignment. Review the goal and authorized inputs you sent, then revise and delegate again within the remaining budget. Private diagnostics are unavailable.'})
         self.event('delegation_rejected', parent['task_id'], parent['role'],
                    child_task_id=frame['task_id'], recipient=frame['role'])
 
@@ -350,7 +350,7 @@ class GraphRuntimeMixin:
         frame, reason = self.state['frames'][-1], self.state['action']['reason']
         self.log.finish(frame['task_id'], 'failed', reason)
         self.remember(frame['role'], frame['goal'], frame['task_id'], rejection=reason)
-        raise ProtocolError('角色报告无法完成：' + reason)
+        raise ProtocolError('Role could not complete the assignment: ' + reason)
 
     def _verification_policy(self, frame):
         policy = self.state.get('verification_policy')
@@ -422,10 +422,10 @@ class GraphRuntimeMixin:
         if not self.state['frames']:
             self._close_workspace()
             text = answer
-            text += ('\n\n独立验收：已通过配置的检查；不代表未检查的语义均正确。' if verified['status'] == 'passed'
-                     else '\n\n独立验收：未独立验证（未配置任务验收条件）；任务状态仅表示执行流程结束。')
+            text += ('\n\nIndependent verification: all configured checks passed. Other claims remain unverified.' if verified['status'] == 'passed'
+                     else '\n\nIndependent verification: not independently verified. No acceptance checks were configured. The task status records workflow completion only.')
             if selected:
-                text += '\n\n实际工具输出（原样）：\n' + json.dumps(selected, ensure_ascii=False, indent=2)
+                text += '\n\nTool output (verbatim):\n' + json.dumps(selected, ensure_ascii=False, indent=2)
             self.state['result'] = dict(root=self.state['root_id'], task=frame['task_id'],
                 parent=frame['parent_id'], role=frame['role'], status='succeeded', text=text)
             return
@@ -475,9 +475,9 @@ class GraphRuntimeMixin:
         if decision in ('reject', 'timeout'):
             status = 'rejected' if decision == 'reject' else 'timed_out'
             cleanup_error = self._discard_checkpoint()
-            text = '人类拒绝请求。' if decision == 'reject' else '等待人工答复已超时。'
+            text = 'The user rejected the request.' if decision == 'reject' else 'The request timed out while waiting for a human response.'
             if cleanup_error:
-                text += '\n工作区清理未完成：' + cleanup_error
+                text += '\nWorkspace cleanup incomplete: ' + cleanup_error
             turn = self._terminate(status, text)
             self.store.complete(request_id, status)
             self.state['result'] = dict(root=turn.task_id, task=turn.task_id, parent=None,
@@ -537,8 +537,8 @@ class GraphRuntimeMixin:
         self.state['route'] = 'prepare_wait'
 
     def _waiting_turn(self, frame, request):
-        text = ('等待人工%s。请求编号：%s\n截止：%s\n%s' %
-                ('澄清' if request['kind'] == 'clarify' else '批准', request['request_id'], request['expires_at'],
+        text = ('Waiting for human %s. Request ID: %s\nDeadline: %s\n%s' %
+                ('clarification' if request['kind'] == 'clarify' else 'approval', request['request_id'], request['expires_at'],
                  json.dumps(json.loads(request['payload']), ensure_ascii=False, indent=2)))
         return Turn(self.state['root_id'], tuple(self.roles), 'task', 'waiting', (
             TaskResult(frame['task_id'], frame['parent_id'], frame['role'], ('human',), 'task', 'waiting', text),))
@@ -628,7 +628,7 @@ class GraphRuntimeMixin:
             except Exception as exc:
                 cleanup_error = str(exc)
         if cleanup_error:
-            status, text = 'failed', text + '\n清理失败：' + cleanup_error
+            status, text = 'failed', text + '\nCleanup failed: ' + cleanup_error
         for frame in reversed(self.state['frames']):
             record = self.log.get(frame['task_id'])
             if record and record.status in ('running', 'waiting'):
@@ -651,7 +651,7 @@ class GraphRuntimeMixin:
             # graph persistence failure cannot turn rejection into another outcome.
             # The terminal authorization ledger still prevents any checkpoint replay.
             self.event('checkpoint_error', root, 'orchestrator', error=detail)
-            text = (record.error or record.status) + '\n图检查点保存失败，已生效的人工决定保持不变：' + detail
+            text = (record.error or record.status) + '\nCould not save the graph checkpoint. The recorded human decision still applies: ' + detail
             turn = Turn(root, tuple(self.roles), 'task', record.status, (
                 TaskResult(root, None, 'orchestrator', ('human',), 'task', record.status, text),))
         else:

@@ -102,18 +102,18 @@ def validate_chat(directory):
               ('reviewer', 'private:reviewer', 'PRIVATE_BETA')]
     require(len(requests) == len(routes), 'Private/group routing count changed')
     history = [{'role': 'user', 'content': 'GROUP_ONE'}] + [
-        {'role': 'user', 'content': '[群聊角色 %s 的回复]\nControlled reply to: GROUP_ONE' % role}
+        {'role': 'user', 'content': '[Group reply from %s]\nControlled reply to: GROUP_ONE' % role}
         for role in ('analyst', 'reviewer')]
     for index, (request, (role, room, message)) in enumerate(zip(requests, routes)):
         require(request[0]['role'] == 'system' and
-                '稳定角色编号为 %s。' % role in request[0]['content'] and
-                '当前频道为 %s。' % room in request[0]['content'], 'Chat role/channel mismatch')
+                'Your role ID is %s.' % role in request[0]['content'] and
+                'Your channel is %s.' % room in request[0]['content'], 'Chat role/channel mismatch')
         expected = (history if index in (3, 4) else []) + [{'role': 'user', 'content': message}]
         require(request[1:] == expected, 'Chat current message/history/isolation mismatch')
     output = (directory / 'chat.log').read_text(encoding='utf-8')
-    actual_roles = re.findall(r'^\[(analyst|reviewer) \| succeeded \| 子任务 [^\]]+\]', output, re.M)
+    actual_roles = re.findall(r'^\[(analyst|reviewer) \| succeeded \| subtask [^\]]+\]', output, re.M)
     require(actual_roles == [role for role, _, _ in routes], 'CLI displayed wrong chat recipient')
-    rooms = re.findall(r'^任务 \S+ \| (\S+) \| succeeded$', output, re.M)
+    rooms = re.findall(r'^Task \S+ \| (\S+) \| succeeded$', output, re.M)
     require(rooms == ['private:analyst', 'group', 'group', 'private:reviewer'], 'CLI displayed wrong channel')
 
 

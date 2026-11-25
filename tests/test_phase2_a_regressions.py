@@ -140,11 +140,11 @@ class TraceFailureTests(unittest.TestCase):
                     code = main([]) if interactive else run_task(object(), '目标')
                 self.assertEqual(code, 0)
                 self.assertIn('最终答案仍可见', out.getvalue())
-                self.assertIn('轨迹保存失败', err.getvalue())
-                self.assertNotIn('协作轨迹：', out.getvalue())
+                self.assertIn('could not save trace', err.getvalue())
+                self.assertNotIn('Collaboration trace:', out.getvalue())
                 self.assertEqual(log.get('root').status, 'succeeded')
                 if interactive:
-                    self.assertEqual(out.getvalue().count('命令：'), 2)
+                    self.assertEqual(out.getvalue().count('Commands:'), 2)
 
 
 if __name__ == '__main__':

@@ -12,7 +12,7 @@ from multiagent.chat import Turn
 
 class TraceRaceTests(unittest.TestCase):
     def test_waiting_cli_writer_finishes_last_without_losing_final_events(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(prefix='轨迹-') as directory:
             log = SQLiteRunLog(Path(directory) / 'runs.db')
             log.start('root', None, 'orchestrator')
             log.finish('root', 'succeeded')
