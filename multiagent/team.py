@@ -6,6 +6,8 @@ Only root deliveries are public; artifact snapshots carry explicit capabilities.
 import argparse
 import hashlib
 import json
+import os
+import tempfile
 from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
@@ -18,6 +20,7 @@ from .human import canonical
 from .human_orchestrator import HumanOrchestrator
 from .runlog import SQLiteRunLog
 from .sandbox import ExecutionSession
+from .team_display import TeamDisplay, answer_markdown, artifact_paths, clean
 
 TEAM_PROTOCOL = '''
 Persistent team mode: your private Docker files survive task completion and restart until explicit team close.
@@ -50,6 +53,17 @@ def task_text(path):
             raise ValueError('Task Markdown must contain exactly one text block')
         return blocks[0]
     return text
+
+
+def new_result_path(path):
+    destination = Path(path).absolute()
+    # lexists also detects a dangling symlink at the requested destination.
+    if os.path.lexists(destination):
+        raise FileExistsError(f'Result destination already exists: {destination}')
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if not os.access(destination.parent, os.W_OK | os.X_OK):
+        raise PermissionError(f'Cannot write results in: {destination.parent}')
+    return destination
 
 
 class Team:
@@ -272,10 +286,39 @@ class Team:
         for a in artifacts:
             target = destination / a['path']
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(a['content'], encoding='utf-8')
-        (destination / 'artifact-manifest.json').write_text(canonical(dict(team_id=self.id,
-            artifacts=[{k:v for k,v in a.items() if k != 'content'} for a in artifacts])), encoding='utf-8')
+            # A case-insensitive filesystem can alias different role paths.
+            with target.open('xb') as file:
+                file.write(a['content'].encode('utf-8'))
+        with (destination / 'artifact-manifest.json').open('x', encoding='utf-8') as manifest:
+            manifest.write(canonical(dict(team_id=self.id,
+                artifacts=[{k:v for k,v in a.items() if k != 'content'} for a in artifacts])))
         return destination.resolve()
+
+    def root_delivery(self, root):
+        for entry in reversed(self.public()):
+            if entry.get('task_id') == root and 'delivery' in entry:
+                return entry['delivery']
+        raise ValueError('No successful public delivery for this root task')
+
+    def export_result(self, root, path):
+        event = self.root_delivery(root)
+        destination = new_result_path(path)
+        ids = [v['artifact']['id'] for v in event['evidence'].values() if 'artifact' in v]
+        with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+            package = Path(tmp) / 'result'
+            package.mkdir()
+            if ids:
+                self.export(ids, package / 'artifacts')
+            (package / 'answer.md').write_bytes(answer_markdown(event['text']).encode('utf-8'))
+            # Reserve exclusively even if another process claimed the path during
+            # inference or staging. On macOS rename publishes the complete package.
+            destination.mkdir()
+            try:
+                package.replace(destination)
+            except OSError:
+                destination.rmdir()
+                raise
+        return destination
 
     def recover(self):
         """Explicitly abandon an interrupted task; never replay unknown side effects."""
@@ -356,6 +399,12 @@ def main(argv=None):
     resume.add_argument('request')
     resume.add_argument('decision', choices=['answer', 'approve', 'reject', 'timeout'])
     resume.add_argument('--answer')
+    for parser in (task, resume):
+        parser.add_argument('--export-result', type=Path, metavar='NEW_DIRECTORY',
+                            help='Save the final Markdown answer and selected files on success')
+    saved = sub.add_parser('export-result', help='Export a saved successful task without calling the model')
+    saved.add_argument('root', help='Root task ID')
+    saved.add_argument('--output', type=Path, required=True)
     export = sub.add_parser('export')
     export.add_argument('--artifact', action='append', required=True)
     export.add_argument('--output', type=Path, required=True)
@@ -383,27 +432,64 @@ def main(argv=None):
                     print(canonical({k:r[k] for k in ('request_id', 'root_id', 'role', 'kind', 'expires_at', 'payload')}))
             elif args.command == 'export':
                 print(team.export(args.artifact, args.output))
+            elif args.command == 'export-result':
+                show_export(team, args.root, args.output, TeamDisplay(team.roles))
             elif args.command == 'close':
                 team.close()
             elif args.command == 'recover':
                 team.recover()
             else:
+                destination = getattr(args, 'export_result', None)
+                if destination is not None and getattr(args, 'decision', None) not in ('reject', 'timeout'):
+                    destination = new_result_path(destination)
                 load_env()
+                os.environ.setdefault('HKGAI_TIMEOUT_SECONDS', '120')
                 client = None if args.command == 'resume' and args.decision in ('reject', 'timeout') else HKGAIClient()
                 if args.command == 'chat':
                     turn = team.chat(client, args.text, args.to)
+                    display(turn)
                 else:
-                    options = dict(on_event=lambda e: print('[%s] %s %s' % (e['kind'], e['role'], e['task_id']), flush=True))
                     if args.command == 'task':
-                        turn, _ = team.execute(client, goal=task_text(args.file) if args.file else args.text, **options)
+                        view = TeamDisplay(team.roles)
+                        turn, runner = team.execute(client, goal=task_text(args.file) if args.file else args.text,
+                                                    on_event=view.event)
                     else:
-                        turn, _ = team.execute(client, request=args.request, decision=args.decision, answer=args.answer, **options)
-                display(turn)
+                        goal = next((e['user_task'] for e in reversed(team.public())
+                                     if e.get('task_id') == team.data['active'] and 'user_task' in e), '')
+                        view = TeamDisplay(team.roles, resume_goal=goal)
+                        turn, runner = team.execute(client, request=args.request, decision=args.decision,
+                                                    answer=args.answer, on_event=view.event)
+                    if turn.status == 'waiting':
+                        waiting = runner.state['waiting']
+                        event = next(e for e in reversed(runner.events) if e['kind'] == 'human_waiting'
+                                     and e['request_id'] == waiting['request_id'])
+                        view.waiting(event, waiting, args.directory, destination)
+                    elif turn.status == 'succeeded':
+                        event = team.root_delivery(turn.task_id)
+                        view.delivery(event, artifact_paths(event))
+                        if destination is not None:
+                            try:
+                                show_export(team, turn.task_id, destination, view)
+                            except (ValueError, OSError) as exc:
+                                view.row(event, 'EXPORT FAILED', 'Task succeeded. Its result is saved in the team.',
+                                         clean(exc), color=31, group=True)
+                                view.body('Retry the saved export in a new directory:')
+                                view.command([*view.cli(args.directory), 'export-result', turn.task_id, '--output',
+                                              str(destination.with_name(destination.name + '-retry'))])
+                                return 1
                 return 0 if turn.status == 'succeeded' else 2 if turn.status == 'waiting' else 1
         return 0
     except (ValueError, OSError, RuntimeError) as exc:
-        print(type(exc).__name__ + ': ' + str(exc))
+        print(type(exc).__name__ + ': ' + clean(exc))
         return 1
+
+
+def show_export(team, root, destination, view):
+    path = team.export_result(root, destination)
+    view.row({}, 'EXPORTED', 'Open the saved answer:', color=32, group=True)
+    view.command(['open', str(path / 'answer.md')])
+    if (path / 'artifacts').is_dir():
+        view.command(['open', str(path / 'artifacts')])
 
 
 if __name__ == '__main__':

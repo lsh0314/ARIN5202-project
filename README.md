@@ -18,7 +18,54 @@ uv run --locked python -m multiagent.team --directory evidence/my_team task --fi
 uv run --locked python -m multiagent.team --directory evidence/my_team pending
 ```
 
-第二题继续使用相同目录，先完成第一题与实际人工答复。文件取得使用 artifacts → export，
+### macOS Terminal + zsh 课堂操作单
+
+先启动 Docker Desktop，使用已经配置好课程模型凭据的项目环境。以下各段依次在同一个终端运行。角色 Markdown 沿用课程的 `## Role name (role_id)` 和紧随其后的 `text` 围栏，任务 Markdown 各含一个 `text` 围栏。文件名可以自定。
+
+**1. 选择角色文件，建一个持久团队。** 在仓库根目录执行。每次演示有独立目录，两个任务共用其中的团队。
+
+```zsh
+mkdir -p "$PWD/evidence/classroom"
+CLASSROOM="$(mktemp -d "$PWD/evidence/classroom/session-XXXXXX")"
+team() { .venv/bin/python -m multiagent.team --directory "$CLASSROOM/team" "$@"; }
+ROLE_MD="$(osascript -e 'POSIX path of (choose file with prompt "选择老师的角色 Markdown")')"
+team init --roles "$ROLE_MD" --max-steps 128 --search bing
+```
+
+**2. 单独选择并发送 Task 1。**
+
+```zsh
+TASK1_MD="$(osascript -e 'POSIX path of (choose file with prompt "选择 Task 1 Markdown")')"
+team task --file "$TASK1_MD" --export-result "$CLASSROOM/Task-1"
+```
+
+`HUMAN WAIT` 下的恢复命令适用于 **macOS/zsh**。复制整条命令，按回车后输入答复，命令会保留本题的导出目录。遇到 `APPROVAL` 时，在**未投影的终端**进入同一仓库目录，运行屏幕打印的 `pending` 命令，读完完整审批详情后再执行批准或拒绝命令。
+
+**3. 看到 EXPORTED 后打开第一题的结果。**
+
+```zsh
+open "$CLASSROOM/Task-1/answer.md"
+open "$CLASSROOM/Task-1"
+```
+
+`answer.md` 是根角色正式交给用户的完整正文。选中的文件和哈希清单位于 `artifacts/`，纯文本任务只有 `answer.md`。保留这个 Finder 窗口，第二题运行时仍可直接双击第一题的答案和文件。
+
+**4. 单独选择 Task 2，发给原团队。**
+
+```zsh
+TASK2_MD="$(osascript -e 'POSIX path of (choose file with prompt "选择 Task 2 Markdown")')"
+team task --file "$TASK2_MD" --export-result "$CLASSROOM/Task-2"
+```
+
+第二题显示 `EXPORTED` 后可运行 `open "$CLASSROOM/Task-2"`。`task --text` 同样支持 `--export-result`。每次导出都需要一个新目录。若看到 `DELIVERED` 后跟 `EXPORT FAILED`，任务已经成功，复制屏幕上的 `export-result` 命令即可从该根任务已保存的交付记录重新导出。若同一相对路径有多个交付版本，现有 `artifacts` 和 `export --artifact ID --output 新目录` 可将各版本分别取出。
+
+离线彩排可在项目目录运行以下命令，按本地时间回放两组已记录的真实事件。
+
+```sh
+.venv/bin/python -m multiagent.team_replay evidence/midtest_shared/software_task1
+.venv/bin/python -m multiagent.team_replay evidence/midtest_shared/news_task2
+```
+
 团队结束使用 close。真实模型首轮不自动回答人类问题，也不将流程 succeeded 视为质量通过。
 
 

@@ -113,6 +113,19 @@ class TeamTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             restarted.export(['private.txt'], self.directory / 'bad')
 
+    def test_result_package_rolls_back_when_snapshot_hash_is_invalid(self):
+        turn, _, _ = self.execute([tool('create', 'answer.md', 'selected'), tool('publish', 'answer.md'), finish])
+        delivery = self.team.root_delivery(turn.task_id)
+        snapshot, = (e['artifact'] for e in delivery['evidence'].values() if 'artifact' in e)
+        snapshot['content'] = 'damaged'
+        out = self.directory / 'results' / 'Task 1'
+        with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+            self.team.export_result(turn.task_id, out)
+        self.assertEqual(list(out.parent.iterdir()), [])
+        self.assertEqual(self.team.log.get(turn.task_id).status, 'succeeded')
+        with self.assertRaisesRegex(ValueError, 'No successful public delivery'):
+            self.team.export_result(delivery['task_id'], out)
+
     def test_four_role_delegation_and_explicit_artifact_capabilities(self):
         def delegate(context):
             artifact = next(e['artifact'] for e in context['history'] if 'artifact' in e)
