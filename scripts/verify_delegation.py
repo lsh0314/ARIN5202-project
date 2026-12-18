@@ -168,7 +168,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check-traces', nargs=2, metavar=('DATA_MD', 'TEXT_MD'),
                         help='Review existing traces without calling the model or Docker')
-    parser.add_argument('--output', type=Path, default=Path('evidence/phase2_a'), help='Directory for Markdown output from a live check')
+    parser.add_argument('--output', type=Path, default=Path('Mid_Test_results/phase2_a'), help='Directory for Markdown output from a live check')
     args = parser.parse_args()
     if args.check_traces:
         print(validate(*(read_trace(p) for p in args.check_traces)))

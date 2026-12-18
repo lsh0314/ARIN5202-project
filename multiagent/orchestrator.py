@@ -209,7 +209,7 @@ class Orchestrator(GraphRuntimeMixin):
         prompt += "\n" + TASK_LANGUAGE + extensions
         messages = [{'role': 'system', 'content': prompt},
                     {'role': 'user', 'content': json.dumps(context, ensure_ascii=False)}]
-        for attempt in range(2):
+        for attempt in range(3):
             complete = getattr(self.client, 'complete_structured', None)
             raw = self._model_call(
                 lambda: complete(messages, schema=schema) if complete else self.client.complete(messages),
@@ -300,7 +300,7 @@ class Orchestrator(GraphRuntimeMixin):
                            normalization='null_content_with_lines', response=raw, normalized=value)
             self.event('model', task_id, role, response=value)
             return value
-        raise ProtocolError('The model returned two invalid protocol responses. No action was executed. Last error: ' + self.events[-1]['error'])
+        raise ProtocolError('The model returned three invalid protocol responses. No action was executed. Last error: ' + self.events[-1]['error'])
 
     @staticmethod
     def fields(value, required):

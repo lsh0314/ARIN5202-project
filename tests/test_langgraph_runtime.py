@@ -186,16 +186,16 @@ class GraphRuntimeTests(unittest.TestCase):
         for human in (False, True):
             with self.subTest(human=human):
                 client = Mock(spec=['complete'])
-                client.complete.side_effect = [json.dumps(a) for a in negotiation() + [ACCEPT]] + responses
+                client.complete.side_effect = [json.dumps(a) for a in negotiation() + [ACCEPT]] + responses + [responses[-1]]
                 runner = self.runner([], human)
                 runner.client = client
                 result = runner.run('读取本次人数并编写测试')
                 self.assertEqual(result.status, 'failed')
                 self.assertEqual(runner.execution.calls, [])
                 self.assertTrue(runner.execution.closed)
-                self.assertEqual(client.complete.call_count, 7)
+                self.assertEqual(client.complete.call_count, 8)
                 invalid = [e for e in runner.events if e['kind'] == 'invalid_response']
-                self.assertEqual([e['error'] for e in invalid], ['Duplicate JSON field'] * 2)
+                self.assertEqual([e['error'] for e in invalid], ['Duplicate JSON field'] * 3)
                 self.assertEqual(len(self.log.children(result.task_id)), 1)
                 self.assertEqual(self.log.get(result.task_id).status, 'failed')
 

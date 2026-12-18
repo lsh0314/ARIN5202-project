@@ -56,13 +56,16 @@ class HKGAIClient:
             port = parsed.port
         except ValueError:
             raise ModelError('Invalid port in the course API URL.') from None
-        if (parsed.scheme != 'https' or parsed.hostname != 'api1.hkgai.net'
+        if (parsed.scheme != 'https'
+                or parsed.hostname not in ('api1.hkgai.net', 'test-new-api.hkchat.app')
                 or port not in (None, 443) or parsed.username or parsed.password
                 or parsed.query or parsed.fragment):
-            raise ModelError("The course API must use the instructor's HTTPS endpoint at api1.hkgai.net.")
+            raise ModelError("The course API must use one of the instructor's HTTPS endpoints.")
         path = os.environ.get('HKGAI_CHAT_PATH', '/v1/chat/completions')
         if not path.startswith('/') or path.startswith('//') or '?' in path or '#' in path:
             raise ModelError('HKGAI_CHAT_PATH must be an endpoint path starting with /.')
+        if parsed.path == '/v1' and path.startswith('/v1/'):
+            path = path.removeprefix('/v1')
         self.url = base + path
         if not self.key:
             raise ModelError('HKGAI_API_KEY is missing. Set the environment variable or configure it in the local .env file.')
@@ -92,6 +95,7 @@ class HKGAIClient:
         request = Request(self.url, data=body, headers={
             'Authorization': 'Bearer ' + self.key,
             'Content-Type': 'application/json',
+            'User-Agent': 'ARIN5202-multiagent/0.1',
         }, method='POST')
         try:
             with self.opener.open(request, timeout=self.timeout) as response:

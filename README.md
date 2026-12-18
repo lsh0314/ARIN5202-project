@@ -6,16 +6,15 @@
 完整命令、生命周期差异、隔离边界和分层验证见 [持久团队验收](docs/PERSISTENT_TEAMS_ACCEPTANCE.md)。
 11月15日补齐文件交接与检索行动纠错：遗漏显式产物授权在委派前反馈，搜索与文件执行说明一致；
 373项离线及真实Docker团队/旧入口回归通过。原团队的新尝试证据见本地
-`evidence/protocol_repair_20261115_01/REPORT.md`。真实HKGAI中软件两题与新闻第二题已完成交付；
+`Mid_Test_results/_archive/protocol_repair_20261115_01/REPORT.md`。真实HKGAI中软件两题与新闻第二题已完成交付；
 软件第二题另经浏览器及原预订数据副本核验。打包与内容质量限制在报告中单列。
-队友可直接查看已入库的 [Mid_Test 共享日志与交付物](evidence/midtest_shared/README.md)；
-完整请求上下文、私有数据库及工作区快照继续仅保存在本地。
+Mid_Test 共享日志、交付物及原始运行记录保存在本地 `Mid_Test_results/_archive/`。
 无团队参数的旧入口仍使用 analyst/reviewer 和单次任务清理行为；以下历史章节保持原验收时语义。
 
 ```sh
-uv run --locked python -m multiagent.team --directory evidence/my_team init --roles "Mid_Test/scenario_1_software_engineering 2/01_role_initialization.md" --max-steps 128 --search bing
-uv run --locked python -m multiagent.team --directory evidence/my_team task --file "Mid_Test/scenario_1_software_engineering 2/02_task_1.md"
-uv run --locked python -m multiagent.team --directory evidence/my_team pending
+uv run --locked python -m multiagent.team --directory Mid_Test_results/my_team init --roles "Mid_Test/scenario_1_software_engineering 2/01_role_initialization.md" --max-steps 128 --search bing
+uv run --locked python -m multiagent.team --directory Mid_Test_results/my_team task --file "Mid_Test/scenario_1_software_engineering 2/02_task_1.md"
+uv run --locked python -m multiagent.team --directory Mid_Test_results/my_team pending
 ```
 
 ### macOS Terminal + zsh 课堂操作单
@@ -25,8 +24,8 @@ uv run --locked python -m multiagent.team --directory evidence/my_team pending
 **1. 选择角色文件，建一个持久团队。** 在仓库根目录执行。每次演示有独立目录，两个任务共用其中的团队。
 
 ```zsh
-mkdir -p "$PWD/evidence/classroom"
-CLASSROOM="$(mktemp -d "$PWD/evidence/classroom/session-XXXXXX")"
+mkdir -p "$PWD/Mid_Test_results/classroom"
+CLASSROOM="$(mktemp -d "$PWD/Mid_Test_results/classroom/session-XXXXXX")"
 team() { .venv/bin/python -m multiagent.team --directory "$CLASSROOM/team" "$@"; }
 ROLE_MD="$(osascript -e 'POSIX path of (choose file with prompt "选择老师的角色 Markdown")')"
 team init --roles "$ROLE_MD" --max-steps 128 --search bing
@@ -59,11 +58,11 @@ team task --file "$TASK2_MD" --export-result "$CLASSROOM/Task-2"
 
 第二题显示 `EXPORTED` 后可运行 `open "$CLASSROOM/Task-2"`。`task --text` 同样支持 `--export-result`。每次导出都需要一个新目录。若看到 `DELIVERED` 后跟 `EXPORT FAILED`，任务已经成功，复制屏幕上的 `export-result` 命令即可从该根任务已保存的交付记录重新导出。若同一相对路径有多个交付版本，现有 `artifacts` 和 `export --artifact ID --output 新目录` 可将各版本分别取出。
 
-离线彩排可在项目目录运行以下命令，按本地时间回放两组已记录的真实事件。
+本机有 Mid_Test 归档时，可运行以下命令，按本地时间回放两组已记录的真实事件。
 
 ```sh
-.venv/bin/python -m multiagent.team_replay evidence/midtest_shared/software_task1
-.venv/bin/python -m multiagent.team_replay evidence/midtest_shared/news_task2
+.venv/bin/python -m multiagent.team_replay Mid_Test_results/_archive/midtest_shared/software_task1
+.venv/bin/python -m multiagent.team_replay Mid_Test_results/_archive/midtest_shared/news_task2
 ```
 
 团队结束使用 close。真实模型首轮不自动回答人类问题，也不将流程 succeeded 视为质量通过。
@@ -71,7 +70,7 @@ team task --file "$TASK2_MD" --export-result "$CLASSROOM/Task-2"
 
 当前已有第一轮文本对话、角色沙箱、第二轮文件工具/自主委派/独立经验，以及第三轮 A 的人工澄清、批准和跨进程恢复。课程要求允许 CLI。全组宿主环境统一为 **uv 管理的 CPython 3.14.7**，以后只按这一版本运行和验收，不再例行测试系统 Python 3.9。跨平台文件锁使用 `filelock`，精确版本与下载哈希由 `uv.lock` 固定。
 
-课程文档集中在 [docs/](docs/)，包括[英文要求](docs/PROJECT_REQUIREMENTS_EN.md)、
+课程文档集中在 [docs/](docs/)，包括[系统架构](docs/SYSTEM_ARCHITECTURE.md)、[英文要求](docs/PROJECT_REQUIREMENTS_EN.md)、
 [开发计划](docs/PROJECT_PLAN_SEQUENTIAL_CN.md)、[第二轮 A 验收及 C 交接](docs/PHASE2_A_ACCEPTANCE.md)
 和[第二轮 C 实现、验收及下一轮交接](docs/PHASE2_C_ACCEPTANCE.md)。
 
@@ -102,7 +101,7 @@ C 做⑫性能及记忆对照报告。各自从 main 开工作分支；本次维
 ⑨复跑入口（真实 Docker、受控模型；已知样例应输出根目标 50%、角色子任务 75%）：
 
 ```sh
-uv run --locked python scripts/verify_evaluation.py --output evidence/phase3_c_new_docker
+uv run --locked python scripts/verify_evaluation.py --output Mid_Test_results/phase3_c_new_docker
 ```
 
 使用此前不存在的输出目录，失败样本不得覆盖。加 `--live` 才调用真实 HKGAI，使用课程额度及本机密钥；
@@ -118,7 +117,7 @@ uv run --locked python scripts/verify_evaluation.py --output evidence/phase3_c_n
 ## 第四轮 A 团队交接（复审通过）
 
 ⑩新增真实 CLI 进程回归：私聊/群聊隔离、委派、澄清、退出恢复、批准/拒绝和防重复执行。
-运行 `uv run --locked python scripts/verify_phase4_a.py --output evidence/phase4_a_fresh`；
+运行 `uv run --locked python scripts/verify_phase4_a.py --output Mid_Test_results/phase4_a_fresh`；
 加 `--docker` 使用真实 Docker 并复跑已有恢复专项。输出目录必须是新的。
 回归使用受控模型和测试文件适配器，不调用 HKGAI，不推送 GitHub；真实在线复演单独列出。
 独立审计及复审发现的接单/交付、聊天路由、终态轨迹、澄清内容和失败留证漏检已在本地补强；新增负向回归，
@@ -375,7 +374,7 @@ uv run --locked python -B -m multiagent --task '核对以下数据并写摘要�
 复验两道计划指定类型的任务（会调用 HKGAI 和 Docker，多次请求消耗课程额度）：
 
 ```sh
-uv run --locked python -B scripts/verify_delegation.py --output evidence/phase2_a_new_run
+uv run --locked python -B scripts/verify_delegation.py --output Mid_Test_results/phase2_a_new_run
 uv run --locked python -B -m unittest discover -s tests -v
 ```
 
@@ -383,7 +382,7 @@ uv run --locked python -B -m unittest discover -s tests -v
 
 CLI 保存轨迹失败时会在错误输出中报告目标路径和原因，继续显示任务结果，并允许后续交互；不会把证据保存故障改写为任务执行失败，也不会打印保存成功的提示。
 
-运行轨迹和验收输出默认写入本地 `evidence/`，由 Git 忽略。离线测试使用测试代码内的固定样例。本地有真实轨迹时，可用 `--check-traces` 额外复核。
+运行轨迹和验收输出默认写入本地 `Mid_Test_results/`，由 Git 忽略。离线测试使用测试代码内的固定样例。本地有真实轨迹时，可用 `--check-traces` 额外复核。
 
 ## 第二轮⑥：角色私有的持久经验
 
@@ -437,7 +436,7 @@ Docker／真实 HKGAI 联调状态及下一轮交接见 [PHASE2_C_ACCEPTANCE.md]
 # 真实 Docker、受控角色响应：串联④文件操作、⑤委派、⑥经验与重启
 uv run --locked python -B scripts/verify_phase2.py
 # 真实模型选择分工与工具；需 HKGAI 配置和 Docker，会消耗课程额度
-uv run --locked python -B scripts/verify_phase2.py --live --output evidence/phase2_joint_run1
+uv run --locked python -B scripts/verify_phase2.py --live --output Mid_Test_results/phase2_joint_run1
 ```
 
 受控模式在单个群内任务中验证：委派角色新建并读回脚本，缺输入测试失败，修改后原脚本
@@ -505,7 +504,7 @@ A 提供接入接口，B 尚需接入真实搜索、检索和 GitHub 推送。CL
 
 ```sh
 uv run --locked python -B -m unittest discover -s tests -q
-uv run --locked python -B scripts/verify_human.py --output evidence/phase3_a_new_run
+uv run --locked python -B scripts/verify_human.py --output Mid_Test_results/phase3_a_new_run
 ```
 
 后者用真实 Docker 和独立进程验证恢复，以及受控宿主产物的批准、拒绝、重复恢复，
@@ -522,8 +521,8 @@ uv sync --locked
 uv run --locked python -B -m unittest discover -s tests -v
 uv run --locked python -B -O -m unittest discover -s tests -p test_human.py -v
 uv run --locked python -B -O -m unittest discover -s tests -p test_reaudit.py -v
-uv run --locked python -B scripts/verify_human.py --output evidence/human_uv_run1
-uv run --locked python -B scripts/verify_phase2.py --output evidence/phase2_uv_run1
+uv run --locked python -B scripts/verify_human.py --output Mid_Test_results/human_uv_run1
+uv run --locked python -B scripts/verify_phase2.py --output Mid_Test_results/phase2_uv_run1
 ```
 
 后两条需要真实Docker；每次使用新的输出目录，保留失败证据。第三方锁仅用于宿主轨迹及可信验收
@@ -534,12 +533,12 @@ uv run --locked python -B scripts/verify_phase2.py --output evidence/phase2_uv_r
 
 ```sh
 # macOS / Linux
-export ARIN5202_RUN_DB="$PWD/evidence/my_run/runs.sqlite3"
+export ARIN5202_RUN_DB="$PWD/Mid_Test_results/my_run/runs.sqlite3"
 ```
 
 ```powershell
 # Windows PowerShell
-$env:ARIN5202_RUN_DB = Join-Path $PWD 'evidence/my_run/runs.sqlite3'
+$env:ARIN5202_RUN_DB = Join-Path $PWD 'Mid_Test_results/my_run/runs.sqlite3'
 ```
 
 默认数据库仍位于当前用户目录`.arin5202/runs.sqlite3`，不会因改用uv而清空。
@@ -553,7 +552,7 @@ Windows组员可先按上面的通用命令执行，Docker验收需本人启动L
 2026-11-10 uv迁移的本机验收：uv管理的CPython3.14.7下180项离线测试、26项人工恢复优化模式、
 2项轨迹优化模式全部通过；真实Docker跨进程/批准/丢卷防护与第二轮受控回归通过；原课程API
 三次真实私聊/群聊调用通过。该迁移批次未运行第二轮完整在线题集，也未执行Windows原生验收。
-证据位于`evidence/uv_python3147_2026-11-10_01/`，详情见[第三轮A验收记录](docs/PHASE3_A_ACCEPTANCE.md)。
+证据位于`Mid_Test_results/_archive/phase_2_and_3/uv_python3147_2026-11-10_01/`，详情见[第三轮A验收记录](docs/PHASE3_A_ACCEPTANCE.md)。
 
 
 后续完整在线复验更新：已在同一uv3.14.7环境跑第二轮`--live`。首轮因课程API HTTP500退出1；
@@ -584,14 +583,14 @@ Python 3.14.7，课程 API 和模型不变。没有接入 LangSmith 云服务或
 
 ```sh
 # macOS / Linux，先进入项目目录
-export ARIN5202_RUN_DB="$PWD/evidence/langgraph-local/runs.sqlite3"
+export ARIN5202_RUN_DB="$PWD/Mid_Test_results/langgraph-local/runs.sqlite3"
 uv sync --locked
 uv run --locked python -m multiagent --task "你的目标"
 ```
 
 ```powershell
 # Windows PowerShell
-$env:ARIN5202_RUN_DB = Join-Path $PWD 'evidence/langgraph-local/runs.sqlite3'
+$env:ARIN5202_RUN_DB = Join-Path $PWD 'Mid_Test_results/langgraph-local/runs.sqlite3'
 uv sync --locked
 uv run --locked python -m multiagent --task "你的目标"
 ```
@@ -622,7 +621,7 @@ Python文件写入前检查语法；失败纠错或重复content的写入纠错�
 造成源码坍缩。Docker内再次编译后才写入文件。语法通过不表示逻辑正确，仍需实际test/run和证据校验。
 模型尝试次数、总步数、角色权限及人工批准边界未放宽。
 
-证据：`evidence/structured_delivery_phase2_live_2026-11-10_01/`；修改说明、任务编号与限制见
+证据：`Mid_Test_results/structured_delivery_phase2_live_2026-11-10_01/`；修改说明、任务编号与限制见
 [第三轮A验收文档](docs/PHASE3_A_ACCEPTANCE.md)。该功能现已随重构合入并推送 main。
 
 #### 独立验收闭环（已集成）
@@ -657,7 +656,7 @@ uv run --locked python -m multiagent --task "计算3.5与3.75的合计费用，�
 
 闭环开发阶段复验记录：228项离线测试通过，优化模式和真实Docker回归通过。
 完整在线第二次运行退出0，三段经验链路、数据题、文本题及最终检查通过；输入检查和文本语义已人工复核。
-证据为 `evidence/verification_loop_phase2_live_2026-11-10_02/`。首次运行因未交付测试证据退出1，
+证据为 `Mid_Test_results/verification_loop_phase2_live_2026-11-10_02/`。首次运行因未交付测试证据退出1，
 已将原联合验收的该条件接入闭环，并保留失败目录 `_01/`。闭环代码现已合入并推送 main；此处保留开发阶段的验收记录。
 
 数据题和文本题是项目自行拟定的组内开发验收样例，不是老师发布的统一测试集。本文“完整在线验收”指完整运行这套组内验收流程，不代表课程正式测试或成绩。
@@ -691,7 +690,7 @@ GitHub 推送在可信宿主侧执行，需要配置获准使用的仓库和专�
 ```sh
 export ARIN5202_GITHUB_REPO="lsh0314/ARIN5202-project"
 export ARIN5202_GITHUB_BRANCH="mybranch/phase3-b-acceptance"
-export ARIN5202_RUN_DB="$PWD/evidence/langgraph-local/runs.sqlite3"
+export ARIN5202_RUN_DB="$PWD/Mid_Test_results/langgraph-local/runs.sqlite3"
 uv run --locked python -m multiagent --task '搜索 Git 版本控制，读取 https://git-scm.com/about，写一份简短 Markdown 摘要并引用实际读取的来源。请求批准后推送 phase3-summary.md 到已配置的测试分支，报告真实提交链接。'
 ```
 
@@ -726,13 +725,13 @@ approve 会产生实际 GitHub 提交。默认使用团队专用分支，其他�
 拒绝和批准用不同、未使用过的输出目录：
 
 ```sh
-uv run --locked python scripts/verify_phase3.py start --live --output evidence/my_phase3_reject
-uv run --locked python scripts/verify_phase3.py reject --output evidence/my_phase3_reject
+uv run --locked python scripts/verify_phase3.py start --live --output Mid_Test_results/my_phase3_reject
+uv run --locked python scripts/verify_phase3.py reject --output Mid_Test_results/my_phase3_reject
 
-uv run --locked python scripts/verify_phase3.py start --live --output evidence/my_phase3_approve
+uv run --locked python scripts/verify_phase3.py start --live --output Mid_Test_results/my_phase3_approve
 # 审阅 start 打印的确切目标和完整内容后再执行
-uv run --locked python scripts/verify_phase3.py approve --output evidence/my_phase3_approve
-uv run --locked python scripts/verify_phase3.py repeat --output evidence/my_phase3_approve
+uv run --locked python scripts/verify_phase3.py approve --output Mid_Test_results/my_phase3_approve
+uv run --locked python scripts/verify_phase3.py repeat --output Mid_Test_results/my_phase3_approve
 ```
 
 验收核对拒绝后的远端分支状态、批准后的实际提交及远端文件内容，以及重复批准的拒绝。
@@ -751,7 +750,7 @@ uv run --locked python scripts/verify_phase3.py repeat --output evidence/my_phas
 真实 Docker 专项不调用模型、不执行 GitHub 写入；请使用新输出目录：
 
 ```sh
-uv run --locked python scripts/verify_phase4_b.py --output evidence/phase4_b_local_01
+uv run --locked python scripts/verify_phase4_b.py --output Mid_Test_results/phase4_b_local_01
 uv run --locked python -m unittest discover -s tests -p test_phase4_b.py -v
 ```
 

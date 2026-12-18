@@ -1,0 +1,37 @@
+{
+  "team_id": "81261a1e-91bb-432d-ac27-819075e82af3",
+  "configuration": {
+    "roles": [
+      {
+        "id": "lead",
+        "name": "Technical Lead",
+        "instructions": ""
+      },
+      {
+        "id": "dev",
+        "name": "Software Developer",
+        "instructions": ""
+      },
+      {
+        "id": "qa",
+        "name": "Test Engineer",
+        "instructions": ""
+      },
+      {
+        "id": "release",
+        "name": "Release Manager",
+        "instructions": ""
+      }
+    ]
+  },
+  "tasks": [
+    {
+      "task_id": "7b6c917d-46a8-41fe-ad9b-665b246afa00",
+      "status": "failed"
+    },
+    {
+      "task_id": "7fabffb7-3afc-4ebd-9a4a-56d88fa55a43",
+      "status": "succeeded"
+    }
+  ]
+}

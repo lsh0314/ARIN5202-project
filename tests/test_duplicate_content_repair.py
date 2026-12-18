@@ -30,6 +30,8 @@ class DuplicateContentRepairTests(unittest.TestCase):
                                       children=log.children(ctx['task_id']), schema=schema,
                                       feedback=messages[-1]['content'])
                     return json.dumps(good) if isinstance(good, dict) else good
+                if i == 7 and not FakeExecution.instances[-1].calls:
+                    return json.dumps(good) if isinstance(good, dict) else good
                 return json.dumps(FINISH)
         with tempfile.TemporaryDirectory() as directory:
             log = SQLiteRunLog(Path(directory) / 'runs.sqlite3')
@@ -95,13 +97,13 @@ class DuplicateContentRepairTests(unittest.TestCase):
                 turn, runner, client = self.run_case(raw, raw, False)
                 self.assertEqual(turn.status, 'failed')
                 self.assertEqual(runner.execution.calls, [])
-                self.assertEqual(client.count, 7)
+                self.assertEqual(client.count, 8)
 
     def test_provider_ignoring_retry_schema_still_has_zero_side_effects(self):
         turn, runner, client = self.run_case(OBSERVED[0], OBSERVED[1], True)
         self.assertEqual(turn.status, 'failed')
         self.assertEqual(runner.execution.calls, [])
-        self.assertEqual(client.count, 7)
+        self.assertEqual(client.count, 8)
 
     def test_corrected_response_still_checks_paths_and_types(self):
         for path, content in (('../escape.txt','new'), ('x.txt',None)):
@@ -110,7 +112,7 @@ class DuplicateContentRepairTests(unittest.TestCase):
                 turn, runner, client = self.run_case(OBSERVED[0], good, True)
                 self.assertEqual(turn.status, 'failed')
                 self.assertEqual(runner.execution.calls, [])
-                self.assertEqual(client.count, 7)
+                self.assertEqual(client.count, 8)
 
     def test_no_extra_attempt_when_global_budget_exhausted(self):
         good = dict(action='tool',operation='create',path='x.txt',content='new')

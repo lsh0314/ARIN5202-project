@@ -16,7 +16,8 @@ from multiagent.team_display import TeamDisplay, width
 from multiagent.team_replay import replay
 
 ROOT = Path(__file__).resolve().parents[1]
-EVIDENCE = ROOT / 'evidence/midtest_shared'
+# Excerpts of reviewed runs with only the fields needed to render the replay.
+REPLAY_FIXTURES = Path(__file__).with_name('fixtures') / 'team_replay'
 ANSWER = '# 交付说明\n\n- First item\n  - Nested item\n\n```python\nif ready:\n    show()\n```\n\n最终结论：可以展示。'
 SHELL = shutil.which('zsh') or 'sh'
 
@@ -41,7 +42,7 @@ class DisplayTests(unittest.TestCase):
             for scenario in ('software_task1', 'news_task2'):
                 with self.subTest(columns=cols, scenario=scenario), patch.dict(os.environ, COLUMNS=str(cols)):
                     stream = io.StringIO()
-                    replay(EVIDENCE / scenario, stream)
+                    replay(REPLAY_FIXTURES / scenario, stream)
                     output = stream.getvalue()
                     self.assertTrue(output.startswith('HISTORICAL REPLAY\n'))
                     self.assertNotIn('\x1b', output)

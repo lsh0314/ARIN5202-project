@@ -66,7 +66,7 @@ GitHub 使用宿主 SSH 认证，不挂载进角色代码工作区。批准绑�
 ```sh
 uv run --locked python -m unittest discover -s tests -p test_phase4_b.py -v
 uv run --locked python -O -m unittest discover -s tests -p test_phase4_b.py -v
-uv run --locked python scripts/verify_phase4_b.py --output evidence/phase4_b_local_01
+uv run --locked python scripts/verify_phase4_b.py --output Mid_Test_results/phase4_b_local_01
 ```
 
 输出目录必须不存在。预期最后打印 PASS，`report.json` 的 status 为 passed；每个实际执行保存独立结果 JSON，SQLite 保存任务记录。
@@ -78,7 +78,7 @@ uv run --locked python scripts/verify_phase4_b.py --output evidence/phase4_b_loc
 需要核对既有 CLI 与恢复集成时：
 
 ```sh
-uv run --locked python scripts/verify_phase4_a.py --docker --output evidence/phase4_b_a_regression_01
+uv run --locked python scripts/verify_phase4_a.py --docker --output Mid_Test_results/phase4_b_a_regression_01
 ```
 
 正式跨平台结论需在各平台实测。本机 macOS 的通过结果不自动证明 Windows/Linux 已通过，也不替代最终合并版本的干净环境复验。

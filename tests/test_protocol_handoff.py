@@ -36,7 +36,7 @@ class HandoffTests(unittest.TestCase):
             return dict(action='delegate', to='qa', goal='Read ' + c['available_artifacts'][0]['id'])
         from test_orchestrator import ScriptedClient
         client = ScriptedClient(negotiation() + [ACCEPT, tool('create', 'p.txt', 'private'),
-            tool('publish', 'p.txt'), missing, missing])
+            tool('publish', 'p.txt'), missing, missing, missing])
         turn, runner = self.team.execute(client, goal='Review selected file')
         self.assertEqual(turn.status, 'failed')
         self.assertFalse(any(e['kind'] == 'delegated' for e in runner.events))

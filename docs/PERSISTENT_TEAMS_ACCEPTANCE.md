@@ -1,5 +1,7 @@
 # 可配置持久团队：实现、验收与 Mid_Test 首轮
 
+11 月 15 日的原始运行和共享导出保存在本地 `Mid_Test_results/_archive/`。下文的原始运行路径保留历史写法，查阅时将开头的 `evidence/` 换成 `Mid_Test_results/_archive/`。
+
 日期：2026-11-15（香港）。基线 `87ed6895355ba8c5b1c5ea285b3b0f90eba4d933`；开发分支 `codex/persistent-four-role-teams`。本次不提交、推送或合并，不改原 Mid_Test 材料。
 
 ## 架构与生命周期
@@ -35,21 +37,21 @@ Wikipedia 是兼容默认；团队可显式选择 Bing RSS 公共网页搜索，
 在仓库根目录，先 `uv sync --locked`。原入口无参行为不变。
 
 ```sh
-uv run --locked python -m multiagent.team --directory evidence/my_software init --roles "Mid_Test/scenario_1_software_engineering 2/01_role_initialization.md" --max-steps 128 --max-seconds 3600 --search bing
-uv run --locked python -m multiagent.team --directory evidence/my_software chat --to dev --text "私聊内容"
-uv run --locked python -m multiagent.team --directory evidence/my_software task --file "Mid_Test/scenario_1_software_engineering 2/02_task_1.md"
-uv run --locked python -m multiagent.team --directory evidence/my_software pending
-uv run --locked python -m multiagent.team --directory evidence/my_software resume REQUEST_ID answer --answer "实际人类答复"
+uv run --locked python -m multiagent.team --directory Mid_Test_results/my_software init --roles "Mid_Test/scenario_1_software_engineering 2/01_role_initialization.md" --max-steps 128 --max-seconds 3600 --search bing
+uv run --locked python -m multiagent.team --directory Mid_Test_results/my_software chat --to dev --text "私聊内容"
+uv run --locked python -m multiagent.team --directory Mid_Test_results/my_software task --file "Mid_Test/scenario_1_software_engineering 2/02_task_1.md"
+uv run --locked python -m multiagent.team --directory Mid_Test_results/my_software pending
+uv run --locked python -m multiagent.team --directory Mid_Test_results/my_software resume REQUEST_ID answer --answer "实际人类答复"
 # 只有审阅确切外部操作预览后才使用 resume REQUEST_ID approve；拒绝用 reject。
 # 确认第一题实际完成后，向同一团队发第二题：
-uv run --locked python -m multiagent.team --directory evidence/my_software task --file "Mid_Test/scenario_1_software_engineering 2/03_task_2.md"
-uv run --locked python -m multiagent.team --directory evidence/my_software artifacts
-uv run --locked python -m multiagent.team --directory evidence/my_software export --artifact ARTIFACT_ID --artifact ANOTHER_ID --output evidence/my_software_export_v1
-uv run --locked python -m multiagent.team --directory evidence/my_software report
-uv run --locked python -m multiagent.team --directory evidence/my_software status
+uv run --locked python -m multiagent.team --directory Mid_Test_results/my_software task --file "Mid_Test/scenario_1_software_engineering 2/03_task_2.md"
+uv run --locked python -m multiagent.team --directory Mid_Test_results/my_software artifacts
+uv run --locked python -m multiagent.team --directory Mid_Test_results/my_software export --artifact ARTIFACT_ID --artifact ANOTHER_ID --output Mid_Test_results/my_software_export_v1
+uv run --locked python -m multiagent.team --directory Mid_Test_results/my_software report
+uv run --locked python -m multiagent.team --directory Mid_Test_results/my_software status
 # 仅用于进程异常退出且没有已发布人工等待时；不会重放工具：
-uv run --locked python -m multiagent.team --directory evidence/my_software recover
-uv run --locked python -m multiagent.team --directory evidence/my_software close
+uv run --locked python -m multiagent.team --directory Mid_Test_results/my_software recover
+uv run --locked python -m multiagent.team --directory Mid_Test_results/my_software close
 ```
 
 新闻、投资团队使用各自新的目录及对应角色原文。不要复用同一目录初始化第二个团队。程序不替人类填写回答。
@@ -57,10 +59,10 @@ uv run --locked python -m multiagent.team --directory evidence/my_software close
 首轮证据驱动一次只执行指定任务，并拒绝覆盖已经启动的首轮：
 
 ```sh
-uv run --locked python scripts/run_mid_test.py --output evidence/my_mid_first --scenario 1 --task 1
-uv run --locked python scripts/run_mid_test.py --output evidence/my_mid_first --scenario 1 --request REQUEST_ID --decision answer --answer "实际回答"
+uv run --locked python scripts/run_mid_test.py --output Mid_Test_results/my_mid_first --scenario 1 --task 1
+uv run --locked python scripts/run_mid_test.py --output Mid_Test_results/my_mid_first --scenario 1 --request REQUEST_ID --decision answer --answer "实际回答"
 # 第一题确实完成并经交付检查后：
-uv run --locked python scripts/run_mid_test.py --output evidence/my_mid_first --scenario 1 --task 2
+uv run --locked python scripts/run_mid_test.py --output Mid_Test_results/my_mid_first --scenario 1 --task 2
 # 其他团队用 --scenario 2 / 3。等待时可推进独立团队，不推进依赖的第二题。
 ```
 
@@ -125,11 +127,11 @@ uv run --locked python scripts/run_mid_test.py --output evidence/my_mid_first --
 - 首轮所有任务现在无待答请求。软件和新闻团队卷有意保留供诊断/后续任务；投资没有创建卷。可先 status/report/artifacts 检查，再使用各自 `close` 清理；不会清理其他团队或删除证据数据库。
 
 ```sh
-uv run --locked python scripts/report_mid_test.py --output evidence/mid_test_first_20261115 --report evidence/mid_test_first_20261115/report_next_snapshot.json
-uv run --locked python -m multiagent.team --directory evidence/mid_test_first_20261115/scenario1/team status
-uv run --locked python -m multiagent.team --directory evidence/mid_test_first_20261115/scenario1/team close
-uv run --locked python -m multiagent.team --directory evidence/mid_test_first_20261115/scenario2/team close
-uv run --locked python -m multiagent.team --directory evidence/mid_test_first_20261115/scenario3/team close
+uv run --locked python scripts/report_mid_test.py --output Mid_Test_results/_archive/mid_test_first_20261115 --report Mid_Test_results/_archive/mid_test_first_20261115/report_next_snapshot.json
+uv run --locked python -m multiagent.team --directory Mid_Test_results/_archive/mid_test_first_20261115/scenario1/team status
+uv run --locked python -m multiagent.team --directory Mid_Test_results/_archive/mid_test_first_20261115/scenario1/team close
+uv run --locked python -m multiagent.team --directory Mid_Test_results/_archive/mid_test_first_20261115/scenario2/team close
+uv run --locked python -m multiagent.team --directory Mid_Test_results/_archive/mid_test_first_20261115/scenario3/team close
 ```
 
 这批 Mid_Test 明确要求 HTML 等交付，优先于早期课程说明中的仅 Markdown/文本范围；没有据此放宽宿主访问或外部操作批准。

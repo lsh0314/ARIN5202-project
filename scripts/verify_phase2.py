@@ -504,7 +504,7 @@ def main():
     parser.add_argument('--live', action='store_true', help='Run with HKGAI using course API quota')
     parser.add_argument('--stage', type=int, choices=(1, 2, 3))
     parser.add_argument('--db', type=Path)
-    parser.add_argument('--output', type=Path, default=Path('evidence') / 'phase2_joint',
+    parser.add_argument('--output', type=Path, default=Path('Mid_Test_results') / 'phase2_joint',
                         help='Directory for the live database and traces, including failed runs')
     args = parser.parse_args()
     if args.stage is not None:

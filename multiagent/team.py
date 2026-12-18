@@ -30,6 +30,7 @@ You can modify your own existing files with read/update, preserving earlier appl
 To deliver a real file: {"action":"tool","operation":"publish","path":"relative/file.html","content":null}.
 This reads and snapshots only your selected file. Include its result_id in finish.evidence_ids to deliver it.
 A child delivery makes selected artifacts accessible to its parent only; only root-selected delivery reaches the team/user.
+When your subtask produces files that your parent or another role needs to review, test, or deliver, publish them and include their publish result IDs in finish.evidence_ids before finishing so the parent does not need a second delegation just to publish.
 To copy an authorized artifact into your private workspace:
 {"action":"tool","operation":"import_artifact","path":"artifact UUID","content":"relative/destination.html"}.
 Import creates a NEW file and never overwrites an existing file. Read/update existing files when continuing your own work.
@@ -41,6 +42,8 @@ Artifact IDs are in received evidence or team_public. Import does not grant acce
 For runnable multi-file deliverables, publish every required file and select all their evidence IDs at final delivery.
 A path mentioned in prose is NOT a file delivery. Publish user instructions and data needed to run your work too.
 Do not claim interviews, visits, tests, live quotes or publication without real evidence. Dates after today's date are forecasts.
+Avoid redundant verification: when a subtask focuses on documentation, summaries, or release notes and sufficient upstream test evidence is already provided, rely on the authorized artifacts and received evidence unless extra runtime checks are explicitly requested.
+Never call run directly on a long-running server script that blocks waiting for requests; if a startup check is needed, run a brief self-terminating check instead.
 '''
 
 

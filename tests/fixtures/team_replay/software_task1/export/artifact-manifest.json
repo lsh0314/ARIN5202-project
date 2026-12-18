@@ -1,0 +1,17 @@
+{
+  "team_id": "81261a1e-91bb-432d-ac27-819075e82af3",
+  "artifacts": [
+    {
+      "id": "04fbfad7-089e-40f1-a92d-aefe656fea4c",
+      "path": "README.md"
+    },
+    {
+      "id": "238b84fd-cc69-4eb2-9614-48b2572dd8ac",
+      "path": "app.py"
+    },
+    {
+      "id": "bfc2eed6-0984-4942-99ab-b2ff85a38e2e",
+      "path": "index.html"
+    }
+  ]
+}

@@ -30,6 +30,16 @@ class AdapterTests(unittest.TestCase):
         with patch.dict(os.environ, {'HKGAI_BASE_URL': 'https://api1.hkgai.net:443'}):
             self.assertEqual(HKGAIClient().url, 'https://api1.hkgai.net:443/v1/chat/completions')
 
+    def test_gateway_base_url_does_not_duplicate_the_version_path(self):
+        home = 'https://test-new-api.hkchat.app'
+        for base, path in ((home, '/v1/chat/completions'),
+                           (home + '/v1', '/v1/chat/completions'),
+                           (home + '/v1/', '/chat/completions')):
+            with self.subTest(base=base, path=path), patch.dict(os.environ, {
+                'HKGAI_BASE_URL': base, 'HKGAI_CHAT_PATH': path,
+            }):
+                self.assertEqual(HKGAIClient().url, home + '/v1/chat/completions')
+
 
     def test_transport_failures_do_not_abort_the_other_group_recipient(self):
         errors = (ConnectionResetError('test-secret'),
@@ -147,6 +157,7 @@ class AdapterTests(unittest.TestCase):
         request = call.call_args.args[0]
         self.assertEqual(request.full_url, 'https://api1.hkgai.net/v1/chat/completions')
         self.assertEqual(request.get_header('Authorization'), 'Bearer test-secret')
+        self.assertEqual(request.get_header('User-agent'), 'ARIN5202-multiagent/0.1')
         self.assertEqual(json.loads(request.data)['model'], 't2_hkgai-v3_fp8_1m_e7')
         self.assertFalse(json.loads(request.data)['stream'])
         self.assertNotIn('response_format', json.loads(request.data))

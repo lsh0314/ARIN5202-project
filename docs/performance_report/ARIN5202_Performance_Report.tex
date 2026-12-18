@@ -1,0 +1,224 @@
+% ARIN5202 Test Results & Performance Report (CVPR layout).
+% Keep cvpr.sty in the same directory. Compile with: latexmk -pdf
+\documentclass[10pt,twocolumn,letterpaper]{article}
+\usepackage{cvpr}
+\usepackage{balance}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\definecolor{cvprblue}{rgb}{0.21,0.49,0.74}
+\usepackage[breaklinks,colorlinks,allcolors=cvprblue]{hyperref}
+
+\def\confName{CVPR}
+\def\confYear{2026}
+\title{Test Results and Performance Report:\\A Multi-Agent Collaboration System on HKGAI}
+\author{ARIN5202 Project Team\\
+The Hong Kong University of Science and Technology\\
+{\small\url{https://github.com/lsh0314/ARIN5202-project}}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We report how our multi-agent system performed on the four tests released for the course: the three Mid Test scenarios (software engineering, securities fund, and newsroom, two tasks each) and the In-Class Test. The system completed all 7 root tasks and all 33 role tasks, a completion rate of 100\%. Execution time ranged from 3.8 to 26.0 minutes per task, with 104 minutes in total. The first full run of the Mid Test, however, completed only one of six tasks. We describe the failures that came up between that run and the final one, namely broken file handoffs, malformed agent actions, and network errors, and how we fixed each of them. Finally, we show how each agent's private memory grew during testing and how lessons saved in one task were retrieved by the same role in the next.
+\end{abstract}
+
+%-------------------------------------------------------------------------
+\section{System overview}
+\label{sec:system}
+
+Each test defines a team of three or four agents with fixed roles (\eg technical lead, developer, QA engineer, and release manager), and the instructor acts as the human requester. All agents use the same HKGAI model. A task runs as a LangGraph state graph~\cite{langgraph} with a SQLite checkpoint. One agent is chosen to lead the task; it can delegate subtasks to teammates, call tools, ask the human a question, or submit the final answer. Every agent has its own Docker workspace~\cite{docker}. Files move between agents only when they are explicitly published and then imported. Agents act through a small set of structured actions (file operations, Python run/test, web search and fetch, delegation, and finish), in the spirit of ReAct~\cite{react}. The team-of-roles design follows MetaGPT~\cite{metagpt} and ChatDev~\cite{chatdev}. Each agent also keeps a private experience memory, described in Section~\ref{sec:memory}. The System Architecture Document gives the full design.
+
+%-------------------------------------------------------------------------
+\section{Test setup}
+\label{sec:setup}
+
+\paragraph{Test set.}
+We ran every test the course provided:
+\begin{itemize}\setlength\itemsep{0pt}
+  \item \textbf{Software}: build a meeting-room booking system (Task 1), then add a usage-statistics dashboard to it (Task 2).
+  \item \textbf{Fund}: write an investment proposal for a client (Task 1), then a semiconductor-sector briefing deck (Task 2).
+  \item \textbf{Newsroom}: report a recent ``AI at HKUST'' story for several channels (Task 1), then fact-check the claim that AI-writing detectors are reliable (Task 2).
+  \item \textbf{In-Class}: build an offline equipment-lending system for a student society, with four business rules.
+\end{itemize}
+In each Mid Test scenario, Task 2 ran with the \emph{same} team as Task 1, so the team kept its workspaces and memories between the two tasks. Each prompt was entered exactly as released. When an agent asked a question, a human answered it in the CLI; this happened once in Newsroom Task 1 (choice of story) and twice in Newsroom Task 2 (scope and editorial angle).
+
+\paragraph{Metrics.}
+The evaluation harness records the following for every task from the run log:
+\begin{itemize}\setlength\itemsep{0pt}
+  \item \textbf{Task completion}: a root task is complete if it ends in state \texttt{succeeded} without a fatal error and its final output contains the requested deliverable. A role task, \ie one agent's assignment inside a root task, is complete if it ends in \texttt{succeeded}.
+  \item \textbf{Execution time}: the wall-clock time from task assignment to the final output, including any time spent waiting for the human.
+  \item \textbf{Activity}: the number of model requests, delegations, and tool executions.
+\end{itemize}
+
+%-------------------------------------------------------------------------
+\section{Results}
+\label{sec:results}
+
+\begin{table*}[t]
+\centering
+\small
+\begin{tabular}{@{}llrrrrrr@{}}
+\toprule
+Test & Task & Completed & Role tasks & Time (s) & Model requests & Delegations & Tool executions \\
+\midrule
+Software  & 1: booking system        & \checkmark & 5/5 & 1155.1 & 53  & 4 & 27 \\
+          & 2: statistics dashboard  & \checkmark & 4/4 & 1559.4 & 55  & 3 & 31 \\
+Fund      & 1: investment proposal   & \checkmark & 5/5 & 1119.9 & 66  & 4 & 39 \\
+          & 2: semiconductor deck    & \checkmark & 3/3 & 1211.9 & 51  & 2 & 33 \\
+Newsroom  & 1: campus news report    & \checkmark & 9/9 &  455.6 & 119 & 8 & 63 \\
+          & 2: detector fact-check   & \checkmark & 3/3 &  226.8 & 49  & 2 & 21 \\
+In-Class  & equipment lending system & \checkmark & 4/4 &  528.1 & 38  & 3 & 18 \\
+\midrule
+\textbf{Total} & & \textbf{7/7} & \textbf{33/33} & \textbf{6256.8} & \textbf{431} & \textbf{26} & \textbf{232} \\
+\bottomrule
+\end{tabular}
+\caption{Results on all four tests. Times are wall-clock from assignment to final output. The newsroom times include the human clarification waits (24.8\,s for Task 1 and 59.7\,s for Task 2).}
+\label{tab:results}
+\end{table*}
+
+\paragraph{Task completion rate: 100\%.}
+Table~\ref{tab:results} lists every task. All 7 root tasks and all 33 role tasks completed, and no run ended with a fatal error. Each task produced the requested deliverable:
+\begin{itemize}\setlength\itemsep{0pt}
+  \item \textbf{Software}: a runnable Python booking application with a README and release notes, and later a version with the dashboard. The QA agent ran 31 checks on Task 1 and 45 on Task 2, and all of them passed.
+  \item \textbf{Fund}: an HTML investment proposal backed by research and risk notes, and an HTML briefing deck on the semiconductor outlook.
+  \item \textbf{Newsroom}: a news article with a social-media version, and a fact-check article.
+  \item \textbf{In-Class}: a command-line lending application with a JSON data file, a README, and a self-check script. The QA agent tested all four rules and the persistence across restarts, with its own script in its own sandbox.
+\end{itemize}
+
+\paragraph{Execution time.}
+A task took 893.8\,s (14.9\,min) on average. The two software tasks took the longest, 19.3 and 26.0 minutes, because the developer and QA agents went through several rounds of writing, running, and fixing code and tests. The fund tasks took about 19--20 minutes each, and much of that time went to web search and page fetching. The newsroom tasks took the least time (7.6 and 3.8 minutes) even though Task 1 used the most model requests (119). Most of those requests were short search and fetch steps, while software and fund requests usually produced long files or reports. Request count is therefore not a good proxy for time: an average newsroom step took about 4\,s, compared with about 25\,s for software. Task 2 of the software team was slower than Task 1 because it extended an existing code base and re-ran the old tests as a regression check.
+
+%-------------------------------------------------------------------------
+\section{Failure modes}
+\label{sec:failure}
+
+The 100\% above is the result of iterative debugging. On 15 November, the first run of all six Mid Test tasks completed one task: three failed and two never started, because their Task~1 had failed. On 25 November we ran 17 root tasks, which included reruns and prompt variants; 13 succeeded, 3 failed, and 1 was left waiting for human input. The final runs completed all of their tasks. The failures we saw along the way fall into three types, and we fixed each of them as described below.
+
+\paragraph{F1. Files named but not handed over.}
+In the first software run, the lead asked QA to review \texttt{index.html} and \texttt{booking\_core.py}. The delegation only mentioned the two file IDs in its text and did not authorize QA to read them. QA's import was correctly refused because the files had not been delivered to that role, so QA could not do its review and Task~1 failed after 562\,s. Task~2 then could not start. This was a protocol problem. The instructions for the delegate action did not mention the \texttt{artifact\_ids} field, so the model had no way to know that it had to authorize files explicitly. We made three changes: delegations now carry a structured \texttt{artifact\_ids} list, the recipient sees the names and sizes of the files it is allowed to import, and a delegation that mentions files without authorizing them is sent back for correction. File IDs in plain text never grant access. After these changes, the same situation can be repaired during the run. In the In-Class Test, QA first tried to read \texttt{app.py} from its own empty sandbox and the read failed. It then asked the developer to publish the files, imported them, and passed all checks.
+
+\paragraph{F2. Malformed actions.}
+Every agent step must be one valid JSON action. When the model sends an invalid action, it gets a correction message and one more try. If that try is also invalid, the task fails. This caused three failures.
+\begin{itemize}\setlength\itemsep{0pt}
+  \item \textit{Wrong action type.} In Newsroom Task~2, the reporter tried to search the web with the Python \texttt{run} action. The validator rejected it twice and the task stopped after 95\,s. The correction message listed the extra field but did not show what a valid search action looks like. We made \texttt{search} and \texttt{fetch} separate actions, sent the action schema to the model through \texttt{response\_format}, and added the full schema to every correction message.
+  \item \textit{Finished work, invalid final answer.} In one Software Task~2 attempt, the developer passed 52 tests and QA passed 67, but the lead's final answer filled in both the text field and the report field, which are mutually exclusive. On retry it used Chinese metric names, which the report format does not allow, and the task failed without delivering anything. Now the model sees the full report schema before it finishes, and an invalid answer is regenerated under that schema. We never silently remove fields from an invalid answer.
+  \item \textit{Broken generated code.} In the first Newsroom Task~1 attempt on 25 November, a generated Python script contained an unterminated string. The responses that followed were invalid, and the task failed after 957\,s. We later repeated the newsroom scenario with a fresh team and the unchanged prompts, and both tasks completed (Table~\ref{tab:results}).
+\end{itemize}
+
+\paragraph{F3. Network errors and time budgets.}
+The first Fund Task~1 run failed after 1.7\,s because a single HKGAI connection error was treated as fatal. Its rerun succeeded, but Fund Task~2 then failed after 72\,s when the connection was reset during the planning phase. On 25 November, a software attempt failed the same way after 694\,s. We added bounded retries. After a transport error, the client waits and sends the identical request again. Each retry counts against the task's model budget, and tools are never re-executed. The final software run hit three connection errors, and all three were recovered this way. Separately, one software Task~2 run with a modified prompt used up the one-hour time budget after 3646\,s, with 3 of its 5 role tasks done. We kept the hard budget (3600\,s and 128 steps per task) as a safety limit, so a stuck task stops instead of running forever.
+
+%-------------------------------------------------------------------------
+\section{How agent memory evolved}
+\label{sec:memory}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    box/.style={draw=black!50, rounded corners=2pt, align=center,
+        font=\small, text width=31mm, minimum height=13mm,
+        inner xsep=3pt, inner ysep=3pt, fill=blue!4},
+    arrow/.style={-{Stealth[length=1.7mm]}, thick},
+    action/.style={font=\small, inner sep=1pt}]
+  \node[box] (tool) {Tool result\\(failed op /\\passing test)};
+  \node[box, right=16mm of tool] (lesson) {Lesson\\owner, kind, goal};
+  \node[box, below=8mm of lesson] (db) {SQLite\\\texttt{role\_experiences}};
+  \node[box, left=16mm of db] (ctx) {Role context on\\next similar task};
+  \draw[arrow] (tool) -- node[action, above=2pt]{save} (lesson);
+  \draw[arrow] (lesson) -- (db);
+  \draw[arrow] (db) -- node[action, above=2pt]{retrieve} (ctx);
+  \draw[arrow] (ctx) -- node[action, left=2pt]{act} (tool);
+\end{tikzpicture}
+\caption{Each role's memory loop. Lessons come only from real tool results, and a role can read only its own lessons.}
+\label{fig:memory}
+\end{figure}
+
+\paragraph{Mechanism.}
+Each agent has a private experience memory that persists across tasks (Figure~\ref{fig:memory}). The idea is similar to Reflexion~\cite{reflexion} and ExpeL~\cite{expel}: the model weights stay fixed, and past experience is written down as text and given back to the agent later. A lesson can be saved for two reasons:
+\begin{itemize}\setlength\itemsep{0pt}
+  \item \textbf{Failure.} A file or Python operation failed. The lesson tells the agent to check its inputs and files in its own sandbox, followed by the actual error output.
+  \item \textbf{Tested.} A \texttt{test} run passed. The lesson records the procedure that worked: check inputs, write the files, run assertions, fix, and rerun.
+\end{itemize}
+Every lesson points to the real tool task that produced it and is stored under that role. When a role accepts a new task, the system finds that role's past lessons whose goal text overlaps with the new goal. A lesson needs a Jaccard word overlap of at least 0.15 and at least two shared words. The three best matches are added to the agent's context, marked as untrusted historical data. Unlike retrieval in Generative Agents~\cite{generativeagents}, our retrieval is purely lexical.
+
+\paragraph{How the design changed.}
+The memory went through four stages during development.
+\begin{enumerate}\setlength\itemsep{0pt}
+  \item \textit{Run log (early November).} We first logged every root, role, and tool task in SQLite. This log later became the source of every memory.
+  \item \textit{Role-private lessons (8 November).} We added the failure and tested lessons described above. A lesson can only be created from a completed tool task owned by the same role, so agents cannot invent memories or read another role's lessons.
+  \item \textit{Graph integration (10--11 November).} After the move to LangGraph, retrieval happens when a role starts its assignment. Each save and retrieval is written to the trace, which is how we can follow memory use in Table~\ref{tab:memory}.
+  \item \textit{Persistent teams (15 November).} Originally, memory only knew the four fixed software roles. For the Mid Test we let it use the roles defined by each scenario (\eg \texttt{reporter} or \texttt{fund\_manager}). Because a team keeps its database across tasks, lessons from Task~1 are available in Task~2.
+\end{enumerate}
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Role & Saved in Task 1 & Retrieved in Task 2 \\
+\midrule
+lead    & \#2 failure: read of missing file & \#2 \\
+dev     & \#1 tested: booking self-test     & \#1 \\
+qa      & \#3 tested: independent check     & \#3 \\
+release & \#4 failure: run timed out (15\,s) & \#4 \\
+\bottomrule
+\end{tabular}
+\caption{Memory in the software team. Every role retrieved exactly the lesson it saved in Task 1. Task 2 then added three new lessons (\#5--\#7).}
+\label{tab:memory}
+\end{table}
+
+\paragraph{What happened during testing.}
+\begin{itemize}\setlength\itemsep{0pt}
+  \item \textbf{Software}: the clearest case of memory carrying over. All four memories were empty when Task~1 started, and the team saved one lesson per role. In Task~2, each role retrieved exactly its own lesson (Table~\ref{tab:memory}). For example, the lead had failed to read \texttt{booking\_system.py} from its own sandbox in Task~1. In Task~2 it started with that lesson, which tells it to check that the files it needs are present before acting. Task~2 added three more lessons: two from QA (a failed file creation and a passing test) and one from release.
+  \item \textbf{Earlier software retry (15 November)}: memory carried over across attempts as well as across tasks. In a failed Software Task~2 attempt, the developer saved lessons \#10 (failure) and \#11 (passing test), and QA saved \#12 and \#13. On the next attempt by the same team, the developer retrieved \#11 and \#10, QA retrieved \#13 and \#12, and the task succeeded.
+  \item \textbf{In-Class}: a fresh team, so nothing was retrieved. It saved three lessons: the developer's passing self-test, QA's failed read of \texttt{app.py} (the F1 situation), and QA's passing check.
+  \item \textbf{Newsroom}: the fact-checker saved two failure lessons.
+  \item \textbf{Fund}: no lessons at all, because its only failures were web fetches and memory does not record search or fetch results.
+\end{itemize}
+
+%-------------------------------------------------------------------------
+\section{Conclusion}
+Our system completed all seven tasks in the four course tests, a 100\% completion rate, in 104 minutes in total. Getting there took several rounds of fixes. The main ones were explicit file authorization between agents, strict action schemas with schema-aware corrections, and safe retries for network errors. Role-private memory carried lessons from one task to the next within each persistent team. The next step is richer lesson content and better retrieval.
+
+\balance
+{\small
+\begin{thebibliography}{9}
+\bibitem{langgraph} LangChain.
+  \newblock LangGraph documentation.
+  \newblock \url{https://langchain-ai.github.io/langgraph/}, 2025.
+\bibitem{docker} D.~Merkel.
+  \newblock Docker: Lightweight Linux containers for consistent development and deployment.
+  \newblock \emph{Linux Journal}, 2014(239), 2014.
+\bibitem{react} S.~Yao, J.~Zhao, D.~Yu, N.~Du, I.~Shafran, K.~Narasimhan, and Y.~Cao.
+  \newblock ReAct: Synergizing reasoning and acting in language models.
+  \newblock In \emph{ICLR}, 2023.
+\bibitem{metagpt} S.~Hong, M.~Zhuge, J.~Chen, \etal
+  \newblock MetaGPT: Meta programming for a multi-agent collaborative framework.
+  \newblock In \emph{ICLR}, 2024.
+\bibitem{chatdev} C.~Qian, W.~Liu, H.~Liu, \etal
+  \newblock ChatDev: Communicative agents for software development.
+  \newblock In \emph{ACL}, 2024.
+\bibitem{reflexion} N.~Shinn, F.~Cassano, A.~Gopinath, K.~Narasimhan, and S.~Yao.
+  \newblock Reflexion: Language agents with verbal reinforcement learning.
+  \newblock In \emph{NeurIPS}, 2023.
+\bibitem{expel} A.~Zhao, D.~Huang, Q.~Xu, M.~Lin, Y.-J. Liu, and G.~Huang.
+  \newblock ExpeL: LLM agents are experiential learners.
+  \newblock In \emph{AAAI}, 2024.
+\bibitem{generativeagents} J.~S. Park, J.~O'Brien, C.~J. Cai, M.~R. Morris, P.~Liang, and M.~S. Bernstein.
+  \newblock Generative agents: Interactive simulacra of human behavior.
+  \newblock In \emph{UIST}, 2023.
+\end{thebibliography}
+}
+
+% Commit-history screenshots required by the course can be appended here.
+\IfFileExists{commit-history.png}{%
+  \clearpage
+  \nobalance
+  \onecolumn
+  \appendix
+  \section{Git commit history}
+  \includegraphics[width=\textwidth,height=0.8\textheight,keepaspectratio]{commit-history.png}%
+}{}
+
+\end{document}

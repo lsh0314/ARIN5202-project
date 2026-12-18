@@ -49,11 +49,11 @@ class ProtocolRecoveryTests(unittest.TestCase):
                 self.assertIn('"accept":true', feedback)
                 self.assertIn('reason must be a string', feedback)
 
-    def test_two_invalid_acceptances_fail_without_tools_or_delegation(self):
+    def test_three_invalid_acceptances_fail_without_tools_or_delegation(self):
         turn, runner, _ = self.run_actions(negotiation() + [dict(ACCEPT, memory_refs=[2]),
-            dict(action=ACCEPT, memory_refs=[2])])
+            dict(action=ACCEPT, memory_refs=[2]), dict(action=ACCEPT, memory_refs=[2])])
         self.assertEqual(turn.status, 'failed')
-        self.assertEqual(runner.steps, 6)
+        self.assertEqual(runner.steps, 7)
         self.assertEqual(FakeExecution.instances[-1].calls, [])
         self.assertFalse(any(e['kind'] in ('accepted', 'delegated', 'tool') for e in runner.events))
         lead, = self.log.children(turn.task_id)
@@ -116,10 +116,10 @@ class ProtocolRecoveryTests(unittest.TestCase):
     def test_unresolved_rejection_cannot_be_marked_finished(self):
         turn, runner, _ = self.run_actions(negotiation() + [ACCEPT,
             dict(action='delegate', to='reviewer', goal='需要复核'),
-            dict(accept=False, reason='目标不完整'), FINISH, FINISH])
+            dict(accept=False, reason='目标不完整'), FINISH, FINISH, FINISH])
         self.assertEqual(turn.status, 'failed')
         self.assertFalse(any(e['kind'] == 'finished' for e in runner.events))
-        self.assertEqual(len([e for e in runner.events if e['kind'] == 'invalid_response']), 2)
+        self.assertEqual(len([e for e in runner.events if e['kind'] == 'invalid_response']), 3)
 
     def test_text_finish_feedback_exposes_only_available_evidence(self):
         bad = dict(action='finish', text='比较结论', evidence_ids=['planned-file.md'])
@@ -179,10 +179,10 @@ class ProtocolRecoveryTests(unittest.TestCase):
         class Client(ScriptedClient):
             def complete_structured(self, messages, schema=None):
                 return self.complete(messages)
-        runner = Orchestrator(Client(negotiation() + [ACCEPT, bad, bad]), self.log, FakeExecution)
+        runner = Orchestrator(Client(negotiation() + [ACCEPT, bad, bad, bad]), self.log, FakeExecution)
         turn = runner.run('复核')
         self.assertEqual(turn.status, 'failed')
-        self.assertEqual(runner.steps, 7)
+        self.assertEqual(runner.steps, 8)
         lead, = self.log.children(turn.task_id)
         self.assertEqual(self.log.children(lead.task_id), ())
         self.assertEqual(FakeExecution.instances[-1].calls, [])
@@ -233,9 +233,9 @@ class ProtocolRecoveryTests(unittest.TestCase):
                 bad = dict(good, content_type='full')
                 # The provider may ignore the strict schema or change to an illegal path.
                 reply = tool('create', '../escape.txt', 'text') if corrected else bad
-                turn, runner, _ = self.run_actions(negotiation() + [ACCEPT, bad, reply])
+                turn, runner, _ = self.run_actions(negotiation() + [ACCEPT, bad, reply, reply])
                 self.assertEqual(turn.status, 'failed')
-                self.assertEqual(runner.steps, 7)
+                self.assertEqual(runner.steps, 8)
                 self.assertEqual(FakeExecution.instances[-1].calls, [])
                 lead, = self.log.children(turn.task_id)
                 self.assertEqual(self.log.children(lead.task_id), ())
@@ -259,22 +259,22 @@ class ProtocolRecoveryTests(unittest.TestCase):
             self.assertEqual(FakeExecution.instances[0].calls, [])
             return tool('read')
         turn, _, client = self.run_actions(negotiation() + [ACCEPT,
-            dict(action='tool', operation='read', path='x.txt'), corrected, FINISH])
+            dict(action='tool', operation='read', path='x.txt'), dict(action='tool', operation='read', path='x.txt'), corrected, FINISH])
         self.assertEqual(turn.status, 'succeeded')
         self.assertEqual(len(FakeExecution.instances[0].calls), 1)
         self.assertIn('content', client.requests[-2][-1]['content'])
 
     def test_persistent_invalid_lead_stops_within_correction_budget(self):
         bad = dict(lead='1', plan='bad')
-        turn, runner, _ = self.run_actions([bad, bad, negotiation()[0]])
+        turn, runner, _ = self.run_actions([bad, bad, bad, negotiation()[0]])
         self.assertEqual(turn.status, 'failed')
-        self.assertEqual(runner.steps, 2)
+        self.assertEqual(runner.steps, 3)
         self.assertEqual(FakeExecution.instances, [])
         self.assertEqual(self.log.children(turn.task_id), ())
 
     def test_persistent_invalid_read_creates_no_tool_record(self):
         bad = dict(action='tool', operation='read', path='x.txt')
-        turn, _, _ = self.run_actions(negotiation() + [ACCEPT, bad, bad])
+        turn, _, _ = self.run_actions(negotiation() + [ACCEPT, bad, bad, bad])
         self.assertEqual(turn.status, 'failed')
         self.assertEqual(FakeExecution.instances[0].calls, [])
         lead, = self.log.children(turn.task_id)

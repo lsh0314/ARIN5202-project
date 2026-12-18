@@ -33,10 +33,10 @@ class SourceValidationTests(unittest.TestCase):
 
     def test_persistent_invalid_source_is_never_written_or_executed(self):
         bad=dict(action='tool',operation='create',path='test.py',content=BAD)
-        result,runner,client=self.run_actions([bad,bad])
+        result,runner,client=self.run_actions([bad,bad,bad])
         self.assertEqual(result.status,'failed')
         self.assertEqual(runner.execution.calls,[])
-        self.assertEqual(len(client.requests),7)
+        self.assertEqual(len(client.requests),8)
 
     def test_extra_fields_and_invalid_syntax_are_corrected_in_the_same_retry(self):
         bad=dict(action='tool',operation='create',path='test.py',content=BAD,content_note=None)
@@ -50,7 +50,7 @@ class SourceValidationTests(unittest.TestCase):
         for lines in (['print(1)\nprint(2)'],['if True:','print(1)'],['return 1'],[1]):
             with self.subTest(lines=lines):
                 bad=dict(action='tool',operation='create',path='test.py',lines=lines)
-                result,runner,_=self.run_actions([bad,bad])
+                result,runner,_=self.run_actions([bad,bad,bad])
                 self.assertEqual(result.status,'failed')
                 self.assertEqual(runner.execution.calls,[])
 
@@ -65,7 +65,7 @@ class SourceValidationTests(unittest.TestCase):
         for bad in (dict(action='tool',operation='create',path='../x.py',lines=['pass']),
                     dict(action='tool',operation='create',path='x.py',lines=['pass'],content='pass'),
                     dict(action='tool',operation='read',path='x.py',lines=[])):
-            result,runner,_=self.run_actions([bad,bad])
+            result,runner,_=self.run_actions([bad,bad,bad])
             self.assertEqual(result.status,'failed')
             self.assertEqual(runner.execution.calls,[])
 

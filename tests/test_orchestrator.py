@@ -89,7 +89,7 @@ class OrchestratorTests(unittest.TestCase):
                 with self.subTest(operation=operation, content_type=type(content).__name__):
                     action = dict(action='tool', operation=operation,
                                   path='data.txt', content=content)
-                    turn, _, _ = self.run_actions(negotiation() + [ACCEPT, action, action])
+                    turn, _, _ = self.run_actions(negotiation() + [ACCEPT, action, action, action])
                     self.assertEqual(turn.status, 'failed')
                     self.assertEqual(FakeExecution.instances[-1].calls, [])
                     self.assertEqual(self.log.get(turn.task_id).status, 'failed')
@@ -132,7 +132,7 @@ class OrchestratorTests(unittest.TestCase):
         runner = Orchestrator(client, self.log, FakeExecution)
         turn = runner.run('目标')
         self.assertEqual(turn.status, 'failed')
-        self.assertEqual(client.complete.call_count, 2)
+        self.assertEqual(client.complete.call_count, 3)
         self.assertEqual(FakeExecution.instances, [])
         self.assertEqual(self.log.get(turn.task_id).status, 'failed')
 
@@ -261,7 +261,7 @@ class OrchestratorTests(unittest.TestCase):
         runner = Orchestrator(InvalidClient(), self.log, FakeExecution)
         turn = runner.run('目标')
         self.assertEqual(turn.status, 'failed')
-        self.assertEqual(runner.steps, 2)
+        self.assertEqual(runner.steps, 3)
         self.assertEqual(FakeExecution.instances, [])
 
     def test_cleanup_failure_cannot_report_success(self):

@@ -5,8 +5,9 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / 'evidence/midtest_shared'
-BASE = ROOT / 'evidence/protocol_repair_20261115_01'
+ARCHIVE = ROOT / 'Mid_Test_results/_archive'
+OUT = ARCHIVE / 'midtest_shared'
+BASE = ARCHIVE / 'protocol_repair_20261115_01'
 
 
 def main():
@@ -93,18 +94,18 @@ def main():
         ('news_original_failure', 'scenario2', '7192f273-6e9e-4952-bbf0-016253536acf'),
         ('news_task1', 'scenario2', 'e19550c3-4cb2-480c-b018-4e4a2c517bd3')]
     for name, scenario, rid in traces:
-        p = ROOT / 'evidence/mid_test_first_20261115' / scenario
+        p = ARCHIVE / 'mid_test_first_20261115' / scenario
         events(p / 'team/traces' / (rid + '.md'), name + '/events.jsonl')
         write(p / 'report.json', name + '/report.json')
         if name == 'news_task1':
             for f in (p / 'export_task1').iterdir():
                 if f.is_file():
                     write(f, name + '/export/' + f.name)
-    investment = ROOT / 'evidence/mid_investment_retry_20261115_01/scenario3/team'
+    investment = ARCHIVE / 'mid_investment_retry_20261115_01/scenario3/team'
     for name, rid in [('investment_task1', '6281cc68-3bea-45c2-9822-bb3334cf1bb0'),
                       ('investment_task2_connection_failure', '733f490e-351f-442b-a602-cb305cc24ec4')]:
         events(investment / 'traces' / (rid + '.md'), name + '/events.jsonl')
-    p = ROOT / 'evidence/mid_investment_task2_reconnect_20261115_01'
+    p = ARCHIVE / 'mid_investment_task2_reconnect_20261115_01'
     events(p / 'events.json', 'investment_task2/events.jsonl')
     for filename in ['REPORT.md', 'report.json', 'result.json']:
         write(p / filename, 'investment_task2/' + filename)

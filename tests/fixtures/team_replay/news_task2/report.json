@@ -1,0 +1,41 @@
+{
+  "team_id": "a9484aca-f021-417e-aaa0-66c52a048d73",
+  "configuration": {
+    "roles": [
+      {
+        "id": "chief_editor",
+        "name": "Editor-in-Chief",
+        "instructions": ""
+      },
+      {
+        "id": "reporter",
+        "name": "Reporter",
+        "instructions": ""
+      },
+      {
+        "id": "fact_checker",
+        "name": "Fact-Checker",
+        "instructions": ""
+      },
+      {
+        "id": "editor",
+        "name": "Editor",
+        "instructions": ""
+      }
+    ]
+  },
+  "tasks": [
+    {
+      "task_id": "e19550c3-4cb2-480c-b018-4e4a2c517bd3",
+      "status": "succeeded"
+    },
+    {
+      "task_id": "7192f273-6e9e-4952-bbf0-016253536acf",
+      "status": "failed"
+    },
+    {
+      "task_id": "7c8a7c82-0f81-48a2-8b47-f9415de203f7",
+      "status": "succeeded"
+    }
+  ]
+}
