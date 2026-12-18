@@ -116,6 +116,21 @@ def shell_word(word):
     return "$'" + ''.join(f'\\x{b:02x}' for b in os.fsencode(word)) + "'"
 
 
+def powershell_word(word, columns):
+    pieces = []
+    piece = ''
+    for char in word:
+        escaped = char * 2 if char in "'‘’" else char
+        if piece and width(piece + escaped) > columns - 4:
+            pieces.append("'" + piece + "'")
+            piece = ''
+        piece += escaped
+    pieces.append("'" + piece + "'")
+    if len(pieces) == 1:
+        return pieces[0]
+    return '(\n' + ' +\n'.join(pieces) + '\n)'
+
+
 class TeamDisplay:
     def __init__(self, roles, *, stream=None, historical=False, resume_goal=None):
         self.stream = sys.stdout if stream is None else stream
@@ -299,10 +314,14 @@ class TeamDisplay:
 
     def command(self, words, *, read_answer=False):
         if os.name == 'nt':
-            parts = ["'" + re.sub(r"['‘’]", lambda m: m[0] * 2, word) + "'" for word in words]
+            columns = max(8, shutil.get_terminal_size().columns)
+            parts = [powershell_word(word, columns) for word in words]
             if read_answer:
                 parts.append('([Console]::ReadLine())')
-            self.write('& ' + ' '.join(parts))
+            command = '& ' + ' '.join(parts)
+            if '\n' in command or width(command) > columns:
+                command = ' `\n'.join(['&', *parts])
+            self.write(command)
             return
         # Split quoted literals only between independently quoted pieces of one word.
         cols = max(8, shutil.get_terminal_size().columns) - 2

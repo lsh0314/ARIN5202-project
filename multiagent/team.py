@@ -313,14 +313,17 @@ class Team:
             if ids:
                 self.export(ids, package / 'artifacts')
             (package / 'answer.md').write_bytes(answer_markdown(event['text']).encode('utf-8'))
-            # Reserve exclusively even if another process claimed the path during
-            # inference or staging. On macOS rename publishes the complete package.
-            destination.mkdir()
-            try:
-                package.replace(destination)
-            except OSError:
-                destination.rmdir()
-                raise
+            if os.name == 'nt':
+                # Windows rejects a rename onto an existing destination.
+                package.rename(destination)
+            else:
+                # Reserve the name exclusively before replacing the empty directory.
+                destination.mkdir()
+                try:
+                    package.replace(destination)
+                except OSError:
+                    destination.rmdir()
+                    raise
         return destination
 
     def recover(self):
