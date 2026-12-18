@@ -293,11 +293,17 @@ class TeamDisplay:
     @staticmethod
     def cli(directory):
         executable = sys.executable
-        if os.path.splitdrive(executable)[0] == os.path.splitdrive(os.getcwd())[0]:
+        if os.name != 'nt' and os.path.splitdrive(executable)[0] == os.path.splitdrive(os.getcwd())[0]:
             executable = min((executable, os.path.relpath(executable)), key=len)
         return [executable, '-m', 'multiagent.team', '--directory', str(directory)]
 
     def command(self, words, *, read_answer=False):
+        if os.name == 'nt':
+            parts = ["'" + re.sub(r"['‘’]", lambda m: m[0] * 2, word) + "'" for word in words]
+            if read_answer:
+                parts.append('([Console]::ReadLine())')
+            self.write('& ' + ' '.join(parts))
+            return
         # Split quoted literals only between independently quoted pieces of one word.
         cols = max(8, shutil.get_terminal_size().columns) - 2
         parts = []

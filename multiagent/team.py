@@ -490,9 +490,10 @@ def main(argv=None):
 def show_export(team, root, destination, view):
     path = team.export_result(root, destination)
     view.row({}, 'EXPORTED', 'Open the saved answer:', color=32, group=True)
-    view.command(['open', str(path / 'answer.md')])
+    open_path = ['Invoke-Item', '-LiteralPath'] if os.name == 'nt' else ['open']
+    view.command([*open_path, str(path / 'answer.md')])
     if (path / 'artifacts').is_dir():
-        view.command(['open', str(path / 'artifacts')])
+        view.command([*open_path, str(path / 'artifacts')])
 
 
 if __name__ == '__main__':

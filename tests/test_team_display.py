@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Excerpts of reviewed runs with only the fields needed to render the replay.
 REPLAY_FIXTURES = Path(__file__).with_name('fixtures') / 'team_replay'
 ANSWER = '# 交付说明\n\n- First item\n  - Nested item\n\n```python\nif ready:\n    show()\n```\n\n最终结论：可以展示。'
-SHELL = shutil.which('zsh') or 'sh'
+SHELL = ['pwsh', '-NoProfile', '-Command'] if os.name == 'nt' else [shutil.which('zsh') or 'sh', '-c']
 
 
 class DisplayTests(unittest.TestCase):
@@ -197,7 +197,7 @@ class PersistentCLITests(unittest.TestCase):
         cli = [sys.executable, '-m', 'multiagent.team', '--directory', str(tmp / "team's space")]
         self.tmp, self.cli, self.env = tmp, cli, env
         def run(*args, expected=0):
-            r = subprocess.run([*cli, *args], env=env, cwd=ROOT, text=True, capture_output=True, timeout=20)
+            r = subprocess.run([*cli, *args], env=env, cwd=ROOT, encoding='utf-8', capture_output=True, timeout=20)
             self.assertEqual(r.returncode, expected, r.stdout + r.stderr)
             return r.stdout
 
@@ -214,7 +214,7 @@ class PersistentCLITests(unittest.TestCase):
             self.addCleanup(cleanup_volumes)
         roles = tmp / 'roles.md'
         roles.write_text('\n'.join(f'## {name} ({role})\n\n```text\nMaterial for {role}.\n```'
-            for name, role in [('编导', 'lead'), ('Writer', 'dev'), ('审阅员', 'qa')]))
+            for name, role in [('编导', 'lead'), ('Writer', 'dev'), ('审阅员', 'qa')]), encoding='utf-8')
         run('init', '--roles', str(roles))
         task = tmp / 'task.md'
         task.write_text('## Assignment\n\n```text\nPrepare the bilingual edition.\n```')
@@ -226,12 +226,12 @@ class PersistentCLITests(unittest.TestCase):
         gate = self.tmp / 'blocked'
         gate.unlink(missing_ok=True)
         with log.open('w') as screen, subprocess.Popen([*self.cli, *args], env=self.env, cwd=ROOT,
-                stdin=subprocess.PIPE, stdout=screen, stderr=subprocess.STDOUT, text=True) as proc:
+                stdin=subprocess.PIPE, stdout=screen, stderr=subprocess.STDOUT, encoding='utf-8') as proc:
             try:
                 deadline = time.monotonic() + 60
                 while not gate.exists() and proc.poll() is None and time.monotonic() < deadline:
                     time.sleep(.02)
-                self.assertTrue(gate.exists(), log.read_text())
+                self.assertTrue(gate.exists(), log.read_text(encoding='utf-8'))
                 self.assertIsNone(proc.poll())
                 yield proc, log
             finally:
@@ -242,23 +242,23 @@ class PersistentCLITests(unittest.TestCase):
         run, env = self.run_cli, self.env
         result = self.tmp / "第一题's result"
         with self.blocked_cli('task', '--file', str(self.task), '--export-result', str(result)) as (proc, log):
-            before = log.read_text()
+            before = log.read_text(encoding='utf-8')
             self.assertIn('Writer → 审阅员', before)
             self.assertIn('审阅员 accepted the assignment.', before)
             self.assertIn('TOOL FAILED', before)
             self.assertNotRegex(before, 'TEST PASSED|DELIVERED|PRIVATE')
             proc.communicate('continue\n', timeout=15)
-            self.assertEqual(proc.returncode, 2, log.read_text())
+            self.assertEqual(proc.returncode, 2, log.read_text(encoding='utf-8'))
         self.assertFalse(result.exists())
-        waiting = log.read_text()
+        waiting = log.read_text(encoding='utf-8')
         self.assertIn('Which edition should we use?', waiting)
         request = json.loads(run('pending'))['request_id']
         command = waiting.split('press Return:\n')[1]
         self.assertIn(request, command.replace('\\\n', ''))
-        shell = subprocess.run([SHELL, '-c', command], env=env, cwd=ROOT, input='November\n',
-                               capture_output=True, text=True, timeout=15)
+        shell = subprocess.run([*SHELL, command], env=env, cwd=ROOT, input='November\n',
+                               capture_output=True, encoding='utf-8', timeout=15)
         self.assertEqual(shell.returncode, 0, shell.stdout + shell.stderr)
-        self.assertEqual((result / 'answer.md').read_text(), ANSWER)
+        self.assertEqual((result / 'answer.md').read_text(encoding='utf-8'), ANSWER)
         self.assertEqual(sorted(p.name for p in (result / 'artifacts').iterdir()), ['artifact-manifest.json', 'final.md'])
         after = shell.stdout
         self.assertRegex(after, r'HANDOFF +审阅员 → Writer')
@@ -292,7 +292,8 @@ class PersistentCLITests(unittest.TestCase):
         with self.blocked_cli('task', '--file', str(task2), '--export-result', str(second)) as (proc, log):
             # A third process reads the complete published bundle while Task 2 holds the team lock.
             script = ("import json, sys; from pathlib import Path; p = Path(sys.argv[1]); "
-                      "print(json.dumps({str(f.relative_to(p)):f.read_text() for f in p.rglob('*') if f.is_file()}))")
+                      "print(json.dumps({f.relative_to(p).as_posix():f.read_text(encoding='utf-8') "
+                      "for f in p.rglob('*') if f.is_file()}))")
             data = json.loads(subprocess.check_output([sys.executable, '-I', '-c', script, str(first)], text=True))
             self.assertEqual(set(data), {'answer.md', 'artifacts/answer.md', 'artifacts/README.md',
                                          'artifacts/artifact-manifest.json'})
@@ -302,10 +303,10 @@ class PersistentCLITests(unittest.TestCase):
             self.assertIsNone(proc.poll())
             self.assertFalse(second.exists())
             proc.communicate('continue\n', timeout=20)
-            self.assertEqual(proc.returncode, 0, log.read_text())
-        self.assertEqual((second / 'answer.md').read_text(), ANSWER + '\n第二题完毕。')
+            self.assertEqual(proc.returncode, 0, log.read_text(encoding='utf-8'))
+        self.assertEqual((second / 'answer.md').read_text(encoding='utf-8'), ANSWER + '\n第二题完毕。')
         self.assertEqual(list(second.iterdir()), [second / 'answer.md'])
-        self.assertEqual((first / 'answer.md').read_text(), ANSWER)
+        self.assertEqual((first / 'answer.md').read_text(encoding='utf-8'), ANSWER)
         self.run_cli('close')
 
     def test_conflict_before_model_and_race_after_success(self):
@@ -318,7 +319,7 @@ class PersistentCLITests(unittest.TestCase):
         with self.blocked_cli('task', '--text', 'Final answer', '--export-result', str(dest)) as (proc, log):
             dest.mkdir()
             proc.communicate('continue\n', timeout=20)
-            output = log.read_text()
+            output = log.read_text(encoding='utf-8')
             self.assertEqual(proc.returncode, 1, output)
         self.assertEqual(list(dest.iterdir()), [])
         self.assertIn('DELIVERED', output)
@@ -326,9 +327,9 @@ class PersistentCLITests(unittest.TestCase):
         task, = json.loads(self.run_cli('report'))['tasks']
         self.assertEqual(task['status'], 'succeeded')
         command = output.split('Retry the saved export in a new directory:\n')[1]
-        retry = subprocess.run([SHELL, '-c', command], env=self.env, cwd=ROOT, capture_output=True, text=True)
+        retry = subprocess.run([*SHELL, command], env=self.env, cwd=ROOT, capture_output=True, encoding='utf-8', timeout=15)
         self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
-        self.assertEqual((self.tmp / 'result-retry/answer.md').read_text(), ANSWER)
+        self.assertEqual((self.tmp / 'result-retry/answer.md').read_text(encoding='utf-8'), ANSWER)
         self.assertEqual((self.tmp / 'result-retry/artifacts/answer.md').read_text(), 'artifact body')
         self.assertEqual((self.tmp / 'result-retry/artifacts/README.md').read_text(), 'usage')
         self.assertEqual(task, json.loads(self.run_cli('report'))['tasks'][0])
@@ -338,7 +339,7 @@ class PersistentCLITests(unittest.TestCase):
         dest = self.tmp / 'rejected'
         with self.blocked_cli('task', '--file', str(self.task), '--export-result', str(dest)) as (proc, log):
             proc.communicate('continue\n', timeout=20)
-            self.assertEqual(proc.returncode, 2, log.read_text())
+            self.assertEqual(proc.returncode, 2, log.read_text(encoding='utf-8'))
         request = json.loads(self.run_cli('pending'))['request_id']
         result = self.run_cli('resume', request, 'reject', '--export-result', str(dest), expected=1)
         self.assertIn('REJECTED', result)
