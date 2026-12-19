@@ -1,19 +1,31 @@
+# Local credentials
 .env
 .env.*
 !.env.example
+.envrc
+.netrc
 *.pem
 *.key
+*.p12
+*.pfx
+
+# Local environments and generated files
 .DS_Store
+~$*
 __pycache__/
 *.py[cod]
 *.sqlite3
 *.sqlite3-*
 .venv/
 
-# Local run traces and generated acceptance output
-Mid_Test_results/*
-/Mid_Test_results/_archive/
-phase2_a_results/
+# Local evaluation inputs and run outputs
+/FinalExam/
+/FinalExam_results/
+/Mid_Test_results/
+/inclass_results/
+/phase2_a_results/
 
-# Original input archive is redundant with the extracted Markdown inputs.
-Mid_Test.zip
+# Submission copies and archives
+/ARIN5202_Performance_Report.pdf
+/*-finalproj.zip
+/Mid_Test.zip

@@ -11,7 +11,8 @@
 \def\confName{CVPR}
 \def\confYear{2026}
 \title{Test Results and Performance Report:\\A Multi-Agent Collaboration System on HKGAI}
-\author{ARIN5202 Project Team\\
+\author{Group name: \texttt{KeyError: \textquotesingle{}GroupName\textquotesingle}\\
+LIN, Shenghua\quad LI, Junxi\quad JIANG, Haoxuan\\
 The Hong Kong University of Science and Technology\\
 {\small\url{https://github.com/lsh0314/ARIN5202-project}}}
 
@@ -19,7 +20,7 @@ The Hong Kong University of Science and Technology\\
 \maketitle
 
 \begin{abstract}
-We report how our multi-agent system performed on the four tests released for the course: the three Mid Test scenarios (software engineering, securities fund, and newsroom, two tasks each) and the In-Class Test. The system completed all 7 root tasks and all 33 role tasks, a completion rate of 100\%. Execution time ranged from 3.8 to 26.0 minutes per task, with 104 minutes in total. The first full run of the Mid Test, however, completed only one of six tasks. We describe the failures that came up between that run and the final one, namely broken file handoffs, malformed agent actions, and network errors, and how we fixed each of them. Finally, we show how each agent's private memory grew during testing and how lessons saved in one task were retrieved by the same role in the next.
+We evaluated our multi-agent system on the Mid Test, the In-Class Test, and the Final Test. The system completed all 17 root tasks and all 61 role tasks, a completion rate of 100\%. Execution times ranged from 3.8 to 29.2 minutes per task, with 259.7 minutes of combined task time. We describe how we fixed broken file handoffs, malformed agent actions, and network errors during development. We also show how individual agents retrieved lessons that they had saved in earlier tasks.
 \end{abstract}
 
 %-------------------------------------------------------------------------
@@ -33,14 +34,15 @@ Each test defines a team of three or four agents with fixed roles (\eg technical
 \label{sec:setup}
 
 \paragraph{Test set.}
-We ran every test the course provided:
+We evaluated the system on the following course tasks:
 \begin{itemize}\setlength\itemsep{0pt}
   \item \textbf{Software}: build a meeting-room booking system (Task 1), then add a usage-statistics dashboard to it (Task 2).
   \item \textbf{Fund}: write an investment proposal for a client (Task 1), then a semiconductor-sector briefing deck (Task 2).
   \item \textbf{Newsroom}: report a recent ``AI at HKUST'' story for several channels (Task 1), then fact-check the claim that AI-writing detectors are reliable (Task 2).
   \item \textbf{In-Class}: build an offline equipment-lending system for a student society, with four business rules.
+  \item \textbf{Final Test}: four software tasks, four newsroom tasks, and two simulated investment tasks.
 \end{itemize}
-In each Mid Test scenario, Task 2 ran with the \emph{same} team as Task 1, so the team kept its workspaces and memories between the two tasks. Each prompt was entered exactly as released. When an agent asked a question, a human answered it in the CLI; this happened once in Newsroom Task 1 (choice of story) and twice in Newsroom Task 2 (scope and editorial angle).
+In each Mid Test scenario, Task 2 ran with the \emph{same} team as Task 1, so the team kept its workspaces and memories between the two tasks. Each Final Test task started with a fresh team of four agents. We used the released prompts in all three test sets. During the Mid Test, a human answered one clarification in Newsroom Task 1 (choice of story) and two in Newsroom Task 2 (scope and editorial angle).
 
 \paragraph{Metrics.}
 The evaluation harness records the following for every task from the run log:
@@ -57,6 +59,7 @@ The evaluation harness records the following for every task from the run log:
 \begin{table*}[t]
 \centering
 \small
+\setlength{\tabcolsep}{3.5pt}
 \begin{tabular}{@{}llrrrrrr@{}}
 \toprule
 Test & Task & Completed & Role tasks & Time (s) & Model requests & Delegations & Tool executions \\
@@ -69,24 +72,40 @@ Newsroom  & 1: campus news report    & \checkmark & 9/9 &  455.6 & 119 & 8 & 63 
           & 2: detector fact-check   & \checkmark & 3/3 &  226.8 & 49  & 2 & 21 \\
 In-Class  & equipment lending system & \checkmark & 4/4 &  528.1 & 38  & 3 & 18 \\
 \midrule
-\textbf{Total} & & \textbf{7/7} & \textbf{33/33} & \textbf{6256.8} & \textbf{431} & \textbf{26} & \textbf{232} \\
+Final Test & 01: equipment lending & \checkmark & 4/4 & 842.0 & 56 & 3 & 34 \\
+           & 02: reimbursement claims & \checkmark & 3/3 & 841.7 & 42 & 2 & 20 \\
+           & 03: campus accessibility report & \checkmark & 3/3 & 1719.1 & 73 & 2 & 47 \\
+           & 04: hall housing fact-check & \checkmark & 2/2 & 413.7 & 28 & 1 & 9 \\
+           & 05: portfolio adjustment & \checkmark & 3/3 & 722.3 & 33 & 2 & 14 \\
+           & 06: retirement withdrawals & \checkmark & 3/3 & 1109.2 & 51 & 2 & 33 \\
+           & 07: workshop registration & \checkmark & 2/2 & 492.2 & 35 & 1 & 16 \\
+           & 08: lost-and-found log & \checkmark & 4/4 & 1754.0 & 76 & 3 & 46 \\
+           & 09: reusable cup fact-check & \checkmark & 2/2 & 735.8 & 39 & 1 & 22 \\
+           & 10: campus clinic cost briefing & \checkmark & 2/2 & 695.9 & 52 & 1 & 32 \\
+\midrule
+Mid Test + In-Class & & 7/7 & 33/33 & 6256.8 & 431 & 26 & 232 \\
+Final Test subtotal & & 10/10 & 28/28 & 9325.9 & 485 & 18 & 273 \\
+\textbf{Total} & & \textbf{17/17} & \textbf{61/61} & \textbf{15582.7} & \textbf{916} & \textbf{44} & \textbf{505} \\
 \bottomrule
 \end{tabular}
-\caption{Results on all four tests. Times are wall-clock from assignment to final output. The newsroom times include the human clarification waits (24.8\,s for Task 1 and 59.7\,s for Task 2).}
+\caption{Results for the Mid Test (Software, Fund, and Newsroom), the In-Class Test, and the Final Test. Times are measured from task assignment to final output. The Mid Test newsroom times include clarification waits of 24.8\,s and 59.7\,s. Totals sum the individual task times.}
 \label{tab:results}
 \end{table*}
 
 \paragraph{Task completion rate: 100\%.}
-Table~\ref{tab:results} lists every task. All 7 root tasks and all 33 role tasks completed, and no run ended with a fatal error. Each task produced the requested deliverable:
+Table~\ref{tab:results} lists the 17 completed root tasks and 61 completed role tasks. The Final Test accounts for 10 root tasks and 28 role tasks. The teams delivered the following outputs.
 \begin{itemize}\setlength\itemsep{0pt}
   \item \textbf{Software}: a runnable Python booking application with a README and release notes, and later a version with the dashboard. The QA agent ran 31 checks on Task 1 and 45 on Task 2, and all of them passed.
   \item \textbf{Fund}: an HTML investment proposal backed by research and risk notes, and an HTML briefing deck on the semiconductor outlook.
   \item \textbf{Newsroom}: a news article with a social-media version, and a fact-check article.
   \item \textbf{In-Class}: a command-line lending application with a JSON data file, a README, and a self-check script. The QA agent tested all four rules and the persistence across restarts, with its own script in its own sandbox.
+  \item \textbf{Final Test}: four offline Python applications with run instructions and verification scripts, four newsroom packages with articles and short companion texts, and two investment reports with allocation or withdrawal tables.
 \end{itemize}
 
 \paragraph{Execution time.}
-A task took 893.8\,s (14.9\,min) on average. The two software tasks took the longest, 19.3 and 26.0 minutes, because the developer and QA agents went through several rounds of writing, running, and fixing code and tests. The fund tasks took about 19--20 minutes each, and much of that time went to web search and page fetching. The newsroom tasks took the least time (7.6 and 3.8 minutes) even though Task 1 used the most model requests (119). Most of those requests were short search and fetch steps, while software and fund requests usually produced long files or reports. Request count is therefore not a good proxy for time: an average newsroom step took about 4\,s, compared with about 25\,s for software. Task 2 of the software team was slower than Task 1 because it extended an existing code base and re-ran the old tests as a regression check.
+Across all tasks, the mean execution time was 916.6\,s (15.3\,min). Final Test tasks averaged 932.6\,s (15.5\,min), ranging from 6.9 minutes for the hall housing fact-check to 29.2 minutes for the lost-and-found log.
+
+In the Mid Test, the two software tasks took the longest, at 19.3 and 26.0 minutes, because the developer and QA agents went through several rounds of writing, running, and fixing code and tests. The fund tasks took about 19--20 minutes each, and much of that time went to web search and page fetching. The newsroom tasks took the least time (7.6 and 3.8 minutes) even though Task 1 used the most model requests (119). Most of those requests were short search and fetch steps, while software and fund requests usually produced long files or reports. Request count is therefore not a good proxy for time: an average newsroom step took about 4\,s, compared with about 25\,s for software. Task 2 of the software team was slower than Task 1 because it extended an existing code base and re-ran the old tests as a regression check.
 
 %-------------------------------------------------------------------------
 \section{Failure modes}
@@ -179,9 +198,9 @@ release & \#4 failure: run timed out (15\,s) & \#4 \\
 
 %-------------------------------------------------------------------------
 \section{Conclusion}
-Our system completed all seven tasks in the four course tests, a 100\% completion rate, in 104 minutes in total. Getting there took several rounds of fixes. The main ones were explicit file authorization between agents, strict action schemas with schema-aware corrections, and safe retries for network errors. Role-private memory carried lessons from one task to the next within each persistent team. The next step is richer lesson content and better retrieval.
-
 \balance
+Our system completed all 17 root tasks across the Mid Test, In-Class Test, and Final Test, a 100\% completion rate, with 259.7 minutes of combined task time. During development, we added explicit file authorization between agents, schema-aware action validation, and recovery from network errors. Role-private memory carried lessons from one task to the next within each persistent team. The next step is richer lesson content and better retrieval.
+
 {\small
 \begin{thebibliography}{9}
 \bibitem{langgraph} LangChain.
@@ -211,14 +230,25 @@ Our system completed all seven tasks in the four course tests, a 100\% completio
 \end{thebibliography}
 }
 
-% Commit-history screenshots required by the course can be appended here.
 \IfFileExists{commit-history.png}{%
   \clearpage
   \nobalance
   \onecolumn
   \appendix
   \section{Git commit history}
-  \includegraphics[width=\textwidth,height=0.8\textheight,keepaspectratio]{commit-history.png}%
+  \noindent\begin{tabular}{@{}ll@{}}
+    \toprule
+    GitHub username & Team member \\
+    \midrule
+    \texttt{lsh0314} & LIN, Shenghua \\
+    \texttt{justlikethis1} & JIANG, Haoxuan \\
+    \texttt{pastosis} & LI, Junxi \\
+    \bottomrule
+  \end{tabular}\par
+  \medskip
+  \noindent\includegraphics[width=\textwidth,height=0.8\textheight,keepaspectratio]{commit-history.png}\par
+  \smallskip
+  \noindent{\small GitHub repository: \url{https://github.com/lsh0314/ARIN5202-project}}\par
 }{}
 
 \end{document}
